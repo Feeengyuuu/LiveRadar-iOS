@@ -6,8 +6,8 @@ struct Brand: View {
     var live = false
     var height: CGFloat = 20
     var body: some View {
-        HStack(spacing: height * 0.45) {
-            Image("Mark").resizable().interpolation(.high).scaledToFit().frame(width: height * 1.85, height: height * 1.85)
+        HStack(spacing: height * 0.4) {
+            Satellites(reach: height * (1.97 + 0.4 + Wordmark.ratio)).frame(width: height * 1.97, height: height * 1.97)
             Wordmark(live: live).frame(width: height * Wordmark.ratio, height: height)
         }
         .fixedSize().accessibilityElement().accessibilityLabel("LiveRadar").accessibilityAddTraits(.isHeader)
@@ -27,10 +27,7 @@ struct Wordmark: View {
             let spot = CGPoint(x: BrandShapes.dot.x * scale, y: BrandShapes.dot.y * scale)
             Self.letters.applying(CGAffineTransform(scaleX: scale, y: scale)).fill(theme.ink, style: FillStyle(eoFill: true))
             if live, !still {
-                Circle().stroke(theme.mark, lineWidth: 5 * scale).frame(width: wide, height: wide)
-                    .phaseAnimator([0, 1, 2]) { ring, step in ring.scaleEffect(step == 1 ? 3.4 : 1).opacity(step == 0 ? 0.8 : 0) } animation: { step in
-                        step == 1 ? .easeOut(duration: 1.4) : step == 2 ? .linear(duration: 0.01) : .linear(duration: 0.01).delay(1.8)
-                    }
+                Signal(color: UIColor(theme.mark), line: 5 * scale).frame(width: wide, height: wide)
                     .position(spot)
             }
             Circle().fill(theme.mark).frame(width: wide, height: wide).position(spot)
@@ -42,6 +39,52 @@ struct Wordmark: View {
         for ring in BrandShapes.letters { path.addLines(ring.map { CGPoint(x: $0.0, y: $0.1) }); path.closeSubpath() }
         return path
     }()
+}
+
+/// A ring that leaves the dot every three seconds. Core Animation draws it: in SwiftUI it kept the app busy on every frame.
+private struct Signal: UIViewRepresentable {
+    let color: UIColor, line: CGFloat
+    func makeUIView(context: Context) -> SignalView { SignalView() }
+    func updateUIView(_ view: SignalView, context: Context) { view.color = color; view.ring.lineWidth = line }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SignalView, context: Context) -> CGSize? { proposal.replacingUnspecifiedDimensions() }
+}
+
+private final class SignalView: UIView {
+    let ring = CAShapeLayer()
+    var color = UIColor.red { didSet { ring.strokeColor = color.resolvedColor(with: traitCollection).cgColor } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        ring.fillColor = nil
+        ring.opacity = 0
+        layer.addSublayer(ring)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        ring.frame = bounds
+        ring.path = CGPath(ellipseIn: bounds, transform: nil)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, ring.animation(forKey: "signal") == nil else { return }
+        let grow = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity")
+        grow.fromValue = 1
+        grow.toValue = 3.4
+        fade.fromValue = 0.8
+        fade.toValue = 0
+        for part in [grow, fade] { part.duration = 1.4; part.timingFunction = CAMediaTimingFunction(name: .easeOut) }
+        let signal = CAAnimationGroup()
+        signal.animations = [grow, fade]
+        signal.duration = 3.2
+        signal.repeatCount = .infinity
+        signal.isRemovedOnCompletion = false
+        ring.add(signal, forKey: "signal")
+    }
 }
 
 extension View {

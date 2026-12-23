@@ -56,13 +56,13 @@ MID = dict(youtube=(0, 0), douyu=(-2, 5), kick=(-2, 0), bilibili=(0, 3), twitch=
 def moon(n, a, r, q, tilt, hole):
     x, y = P(a, r); art = f'<g transform="translate({MID[n][0]} {MID[n][1]})">{body(n, C[n])}{plain(n, hole)}</g>' if n in C else S[n]
     return f'<g transform="translate({x:.1f} {y:.1f}) rotate({tilt}) scale({q / 50:.3f})" fill="none">{art}</g>'
-def orbit(r, w, moons, ink, hole, air=18):
-    """A ring that opens for each of its moons: (name, angle, size, tilt)."""
+def orbit(r, w, moons, ink, hole, air=18, only=None):
+    """A ring that opens for each of its moons: (name, angle, size, tilt). `only='ring'` leaves the moons out."""
     s = sorted((a % 360, n, q, t) for n, a, q, t in moons); out = ''
     for k, (a, _, q, _) in enumerate(s):
         b, _, p, _ = s[(k + 1) % len(s)]; b += 0 if k + 1 < len(s) else 360; gap = lambda q: math.degrees((q + w / 2 + air) / r)
         out += f'<path d="{arc(a + gap(q), b - gap(p), r)}" fill="none" stroke="{ink}" stroke-width="{w}" stroke-linecap="round"/>'
-    return out + ''.join(moon(n, a, r, q, t, hole) for a, n, q, t in s)
+    return out if only else out + ''.join(moon(n, a, r, q, t, hole) for a, n, q, t in s)
 def lamp(dark, k=1.0):
     blur = lambda i, s: f'<filter id="b{i}" x="-150%" y="-150%" width="400%" height="400%"><feGaussianBlur stdDeviation="{s}"/></filter>'
     R = 152; f = lambda i: f'filter="url(#b{i})"'
@@ -72,6 +72,9 @@ def lamp(dark, k=1.0):
 def mark(dark, hole=None):
     ink = W if dark else K; hole = hole or (NIGHT if dark else W)
     return orbit(392, 42, [('youtube', -52, 94, 10), ('douyu', 150, 96, 34)], ink, hole) + orbit(262, 26, [('kick', 200, 62, -10), ('bilibili', 20, 70, 12), ('twitch', 95, 60, 8)], ink, hole) + lamp(dark)
+# The mark that moves, at the head of a page. The orbits turn at their own speed, so the moons are a little smaller than in the
+# icon and the inner orbit is closer: any two can pass each other.
+MOVING = [(392, 42, [('youtube', -52, 79, 10), ('douyu', 150, 82, 34)]), (240, 26, [('kick', 200, 55, -10), ('bilibili', 20, 66, 12), ('twitch', 95, 56, 8)])]
 def galaxy(dark):
     ink = W if dark else K; hole = NIGHT if dark else W
     put = lambda names, q, start: [(n, start + k * 360 / len(names), q, 0) for k, n in enumerate(names)]
@@ -89,8 +92,11 @@ def paint(svg, file, w, h=None, clear=True, mode=None):
     browser(svg, f'--window-size={w * 2},{h * 2}', f'--screenshot={big}', *(['--default-background-color=00000000'] if clear else []))
     im = Image.open(big).convert('RGBA').crop((0, 0, w * 2, h * 2)).resize((w, h), Image.LANCZOS); im = im if clear else im.convert('RGB')
     im = im.convert(mode) if mode else im; os.makedirs(os.path.dirname(file), exist_ok=True); im.save(file); print(os.path.relpath(file, APP), im.size)
+def pair(name):
+    low = name.lower()
+    open(os.path.join(ART, name + '.imageset', 'Contents.json'), 'w', newline='\n').write('{"images": [{"filename": "%s.png", "idiom": "universal"}, {"appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "%s-dark.png", "idiom": "universal"}], "info": {"author": "xcode", "version": 1}}' % (low, low))
 def sheet(inner, w, box='0 0 1024 1024', h=None): return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h or w}" viewBox="{box}" style="display:block">{inner}</svg>'
-TIGHT = '66 66 892 892'
+TIGHT = '66 66 892 892'; LAMP = 320; ROOM = 950      # room for a moon at the very side
 
 def lettering(high=140):
     """The name as outlines, spaced by the browser with the font's own kerning. The dot of the i is kept apart: it is the lamp."""
@@ -126,12 +132,19 @@ if __name__ == '__main__':
     shape = lettering(); rings, d, r, w, h = shape
     with open(os.path.join(APP, 'UI', 'BrandShapes.swift'), 'w', encoding='utf8', newline='\n') as f:
         f.write('import CoreGraphics\n\n/// Written by `Support/Logo/brand.py`. Change it there.\nenum BrandShapes {\n' + f'    static let size = CGSize(width: {w:.1f}, height: {h})\n    static let dot = CGPoint(x: {d[0]:.1f}, y: {d[1]:.1f})\n    static let radius: CGFloat = {r:.1f}\n    static let letters: [[(CGFloat, CGFloat)]] = [\n'
-                + '\n'.join('        [' + ', '.join(f'({x:.1f}, {y:.1f})' for x, y in ring) + '],' for ring in rings) + '\n    ]\n}\n')
+                + '\n'.join('        [' + ', '.join(f'({x:.1f}, {y:.1f})' for x, y in ring) + '],' for ring in rings) + '\n    ]\n'
+                + '    /// Everything in the mark is given for a mark one wide: angle, distance from the middle, and side of the picture.\n    static let lamp: CGFloat = %.4f\n' % (LAMP / ROOM)
+                + '    static let moons: [[(name: String, angle: CGFloat, radius: CGFloat, side: CGFloat)]] = [\n' + '\n'.join('        [' + ', '.join(f'("Moon-{n}", {a}, {r / ROOM:.4f}, {q * 2.6 / ROOM:.4f})' for n, a, q, _ in ms) + '],' for r, _, ms in MOVING) + '\n    ]\n}\n')
     icon = lambda dark: sheet(f'<rect width="1024" height="1024" fill="{NIGHT if dark else PAPER}"/>' + mark(dark, NIGHT if dark else PAPER), 2048)
     at = lambda *p: os.path.join(ART, *p)
     paint(icon(False), at('AppIcon.appiconset', 'icon.png'), 1024, clear=False); paint(icon(True), at('AppIcon.appiconset', 'icon-dark.png'), 1024, clear=False); paint(icon(True), at('AppIcon.appiconset', 'icon-tinted.png'), 1024, clear=False, mode='L')
     for dark, tail in ((False, ''), (True, '-dark')):
-        paint(sheet(mark(dark), 864, TIGHT), at('Mark.imageset', f'mark{tail}.png'), 432)
+        ink, hole = (W, NIGHT) if dark else (K, W)
+        part = lambda name, art, w, box: (paint(sheet(art, w * 2, box), at(name + '.imageset', name.lower() + tail + '.png'), w), pair(name))
+        for k, (r, wide, ms) in enumerate(MOVING):
+            part(f'Orbit-{k}', orbit(r, wide, ms, ink, hole, only='ring'), 280, f'{512 - ROOM / 2} {512 - ROOM / 2} {ROOM} {ROOM}')
+            for n, a, q, t in ms: (x, y), b = P(a, r), q * 1.3; part('Moon-' + n, moon(n, a, r, q, t, hole), 80, f'{x - b:.2f} {y - b:.2f} {2 * b:.2f} {2 * b:.2f}')
+        part('Lamp', lamp(dark), 120, f'{512 - LAMP / 2} {512 - LAMP / 2} {LAMP} {LAMP}')
         paint(sheet(galaxy(dark), 2160, '22 22 980 980'), at('Galaxy.imageset', f'galaxy{tail}.png'), 1080)
         # The mark over the name, 200 points wide.
         paint(sheet(f'<g transform="translate(120 0) scale({360 / 892}) translate(-66 -66)">{mark(dark)}</g><g transform="translate(50 408) scale({500 / w})">{word(shape, W if dark else K)}</g>', 1200, '0 0 600 510', 1020), at('Launch.imageset', f'launch{tail}@3x.png'), 600, 510)

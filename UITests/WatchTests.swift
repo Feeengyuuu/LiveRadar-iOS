@@ -532,6 +532,31 @@ final class WatchTests: XCTestCase {
         keep("settings")
     }
 
+    /// The moons go round the lamp in the corner, and a shooting star comes by. Pictures in a row show both.
+    func testSky() {
+        launch("-stars", "YES")
+        XCTAssertTrue(app.buttons.matching(identifier: "card").firstMatch.waitForExistence(timeout: 20))
+        for index in 0..<14 { keep(String(format: "sky%02d", index)) }
+        // It goes on after the app was away, on another page, and in the dark.
+        addTeardownBlock { @MainActor in XCUIDevice.shared.appearance = .light }
+        XCUIDevice.shared.appearance = .dark
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
+        XCTAssertTrue(app.buttons.matching(identifier: "card").firstMatch.waitForExistence(timeout: 10))
+        for index in 0..<10 { keep(String(format: "sky%02d", 20 + index)) }
+        app.buttons["关注"].firstMatch.tap()
+        sleep(1)
+        keep("sky40")
+        sleep(5)
+        keep("sky41")
+        app.buttons["直播"].firstMatch.tap()
+        sleep(1)
+        keep("sky50")
+        sleep(5)
+        keep("sky51")
+    }
+
     /// People to discover: another set, one followed, one never shown again, and one opened.
     func testSuggest() {
         launch()
