@@ -11,11 +11,12 @@ struct ChatPanel: View {
     var body: some View {
         let ink = overVideo ? theme.onStage : theme.text
         VStack(spacing: 0) {
-            if !session.pinned.isEmpty { pins }
+            if !session.pinned.isEmpty { TributeBar(session: session).transition(.opacity) }
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
-                        ForEach(session.messages) { @Sendable in ChatRow($0, ink: ink) }
+                        let platform = session.key.platform
+                        ForEach(session.messages) { @Sendable in ChatRow($0, ink: ink, on: platform) }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(.horizontal, 12).padding(.vertical, 8)
@@ -52,25 +53,6 @@ struct ChatPanel: View {
         .environment(\.colorScheme, overVideo ? .dark : scheme)
     }
     @Environment(\.colorScheme) private var scheme
-
-    private var pins: some View {
-        ScrollView(.horizontal) {
-            HStack {
-                ForEach(session.pinned.reversed()) { message in
-                    if case .highlight(let price, _) = message.kind {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(message.user.spaced) · \(price)").font(theme.small.weight(.bold))
-                            Text(message.text.spaced).font(theme.small).lineLimit(2)
-                        }
-                        .foregroundStyle(.black).padding(8).frame(maxWidth: 220, alignment: .leading)
-                        .background(theme.highlight, in: .rect(cornerRadius: theme.controlRadius))
-                    }
-                }
-            }
-            .padding(.horizontal, 12).padding(.top, 8)
-        }
-        .scrollIndicators(.hidden)
-    }
 }
 
 struct ChatRow: View {
@@ -78,30 +60,57 @@ struct ChatRow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
     let message: ChatMessage
+    let platform: Platform
     let ink: Color
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var pictures: [URL: Emote]
     /// Made on any thread; see `RoomCard`.
-    nonisolated init(_ message: ChatMessage, ink: Color) {
+    nonisolated init(_ message: ChatMessage, ink: Color, on platform: Platform) {
         self.message = message
+        self.platform = platform
         self.ink = ink
         _pictures = State(initialValue: [:])
     }
 
+    @Environment(ChatDesk.self) private var desk: ChatDesk?
+
     var body: some View {
+        if let desk {
+            content.contentShape(.rect).contextMenu {
+                ForEach(ChatDeed.all(message, on: platform).filter { $0 != .settings }) { deed in Button(deed.rawValue, systemImage: deed.icon) { desk.carry(out: deed, message) } }
+            }
+        } else { content }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch message.kind {
+        case .gift where message.tribute != nil: GiftRow(message: message, platform: platform, ink: ink)
+        case .highlight, .notice: if message.tribute != nil { TributeCard(message: message, platform: platform, lines: nil) } else { said }
+        default: said
+        }
+    }
+
+    private var said: some View {
         text.font(theme.body).foregroundStyle(ink)
             .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             .padding(marked ? 7 : 0)
             .background(marked ? theme.highlight.opacity(0.18) : .clear, in: .rect(cornerRadius: 8))
-            .accessibilityElement().accessibilityLabel("\(message.user)：\(message.text)")
+            .accessibilityElement().accessibilityLabel(spoken)
             .task(id: message.id) {
-                for case .emote(_, let url) in message.parts where pictures[url] == nil {
+                for url in message.badges.compactMap(\.picture) + message.parts.compactMap({ if case .emote(_, let url) = $0 { url } else { nil } }) where pictures[url] == nil {
                     if let emote = await ImageStore.shared.loadEmote(url) { pictures[url] = emote }
                 }
             }
     }
 
-    private var marked: Bool { switch message.kind { case .highlight, .notice: true; default: false } }
+    private var spoken: String {
+        var all = message.badges.map(\.label).filter { !$0.isEmpty }
+        all.append("\(message.user)：\(message.text)")
+        if let translation = message.translation { all.append("译文：\(translation)") }
+        return all.joined(separator: "，")
+    }
+
+    private var marked: Bool { message.kind == .notice }
 
     @ViewBuilder private var text: some View {
         let line = line, moving = still ? [:] : emotes.filter { $0.value.moves }
@@ -120,14 +129,18 @@ struct ChatRow: View {
     private var line: Text {
         let emotes = emotes
         var text = Text("")
-        if let badge = message.badge, !badge.isEmpty { text = Text("\(text)\(Text(badge).font(.caption2.weight(.semibold)).foregroundStyle(theme.quiet)) ") }
+        for badge in message.badges.prefix(4) {
+            let picture = badge.picture.flatMap { pictures[$0] ?? ImageStore.shared.emote($0) }
+            // A complete drawing has nothing to say before it is there.
+            if badge.kind == .picture, picture == nil { continue }
+            text = Text("\(text)\(Text(Image(uiImage: BadgePainter.image(badge, on: platform, picture: picture?.still, scale: scale))).baselineOffset(-4)) ")
+        }
         if !message.user.isEmpty { text = Text("\(text)\(Text(message.user.spaced).fontWeight(.semibold).foregroundStyle(nameColor))\(Text(message.kind == .gift ? " " : "：").foregroundStyle(theme.quiet))") }
-        if case .highlight(let price, _) = message.kind { text = Text("\(text)\(Text(price + " ").fontWeight(.bold).foregroundStyle(theme.highlight))") }
-        for part in message.parts {
+        for part in message.parts(original: Preferences.shared.options.talk.original) {
             switch part {
             case .text(let words): text = Text("\(text)\(words.spaced)")
             case .emote(let name, let url):
-                if let emote = emotes[url] { text = Text("\(text)\(Text(Image(uiImage: small(emote.still))).baselineOffset(-6).customAttribute(EmoteMark(url: url)))") } else { text = Text("\(text)\(name)") }
+                if let emote = emotes[url] { text = Text("\(text)\(Text(Image(uiImage: emote.still.fitted(24, scale: scale))).baselineOffset(-6).customAttribute(EmoteMark(url: url)))") } else { text = Text("\(text)\(name)") }
             }
         }
         return text
@@ -140,12 +153,5 @@ struct ChatRow: View {
         var hue: CGFloat = 0, full: CGFloat = 0, light: CGFloat = 0
         color.getHue(&hue, saturation: &full, brightness: &light, alpha: nil)
         return scheme == .dark ? Color(hue: hue, saturation: min(full, 0.6), brightness: max(light, 0.85)) : Color(hue: hue, saturation: full, brightness: min(light, 0.6))
-    }
-
-    private func small(_ image: UIImage) -> UIImage {
-        let height: CGFloat = 24, width = min(130, image.size.width / max(1, image.size.height) * height), size = CGSize(width: width, height: height)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
     }
 }

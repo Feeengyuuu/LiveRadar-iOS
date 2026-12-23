@@ -98,7 +98,7 @@ private struct PanelPull: UIGestureRecognizerRepresentable {
         }
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
-            let speed = pan.velocity(in: nil)
+            let speed = pan.velocity(in: pan.view?.window)
             if side { return !slider && speed.x > abs(speed.y) * 1.3 }
             guard speed.y > abs(speed.x) * 1.3 else { return false }
             return list.map { $0.contentOffset.y <= -$0.adjustedContentInset.top + 1 } ?? true
@@ -116,7 +116,7 @@ private struct PanelPull: UIGestureRecognizerRepresentable {
     }
     func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) { context.coordinator.side = side }
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        let moved = recognizer.translation(in: nil), speed = recognizer.velocity(in: nil)
+        let moved = recognizer.translation(in: recognizer.view?.window), speed = recognizer.velocity(in: recognizer.view?.window)
         switch recognizer.state {
         case .began, .changed: changed(side ? moved.x : moved.y)
         case .ended: ended(side ? moved.x : moved.y, side ? speed.x : speed.y)

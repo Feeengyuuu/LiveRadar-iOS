@@ -23,6 +23,8 @@ struct SocketPlan: Sendable {
     var silence: Double = 90
     /// Some servers break the compression that URLSession always offers. This way never offers it.
     var plain = false
+    /// What was already up before anyone connected.
+    var before: [ChatEvent] = []
     var read: @Sendable (Frame) throws -> Decoded
 }
 
@@ -74,6 +76,7 @@ public enum SocketChat {
         try await withTaskCancellationHandler {
             defer { socket.close() }
             for frame in plan.hello { try await socket.send(frame) }
+            for event in plan.before { output.yield(event) }
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     while true {

@@ -38,7 +38,7 @@ struct WhereView: View {
     private func row(_ room: RoomStatus, note: String? = nil, name: String? = nil) -> some View {
         Button { choose(Streamer(room.key, name: room.name.isEmpty ? name ?? "" : room.name, avatar: room.avatar)) } label: {
             HStack(spacing: 12) {
-                Face(url: room.avatar, name: room.name, size: 42).overlay(alignment: .bottomTrailing) { PlatformLogo(room.key.platform, size: 17).offset(x: 4, y: 2) }
+                Face(url: room.avatar, name: room.name, size: 42).overlay(alignment: .bottomTrailing) { PlatformMark(platform: room.key.platform, height: 18, edged: true).offset(x: 4, y: 2) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(room.name).font(theme.body.weight(.semibold)).foregroundStyle(theme.text).lineLimit(1)
                     Text(room.title.isEmpty ? room.key.platform.name : room.title).font(theme.small).foregroundStyle(theme.quiet).lineLimit(1)

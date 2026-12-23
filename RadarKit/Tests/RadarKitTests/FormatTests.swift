@@ -106,7 +106,7 @@ private let head: [UInt8] = [0x46, 0x4C, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]
         let decoded = try Bilibili.read(Bilibili.packet(5, Array(body.utf8)) + Bilibili.packet(8, []))
         #expect(decoded.events.count == 2)
         guard case .message(let message) = decoded.events[0] else { Issue.record("no message"); return }
-        #expect(message.user == "小明" && message.color == 0xFF0000 && message.badge == "粉丝 12")
+        #expect(message.user == "小明" && message.color == 0xFF0000 && message.badges.map(\.label) == ["粉丝 12"])
         #expect(message.parts == [.text("哈"), .emote(name: "[笑]", url: smile), .text("[无]")])
         #expect(throws: (any Error).self) { try Bilibili.read([0, 0, 0, 8, 0, 16, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1]) }
     }
@@ -145,14 +145,14 @@ private let head: [UInt8] = [0x46, 0x4C, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]
         #expect(EmoteText.huya("好/{dxhh/{66[大笑]/{", book: huya) == [.text("好"), .emote(name: "/{dx", url: huya["/{dx"]!), .text("hh"), .emote(name: "/{66", url: huya["/{66"]!), .emote(name: "[大笑]", url: huya["[大笑]"]!), .text("/{")])
         let decoded = try Douyu.read(Douyu.packet("type@=chatmsg/nn@=a@Sb@A/txt@=好@S坏/col@=2/bl@=8/bnn@=粉/cid@=9/"))
         guard case .message(let message) = decoded.events.first else { Issue.record("no message"); return }
-        #expect(message.user == "a/b@" && message.text == "好/坏" && message.color == 0x1E87F0 && message.badge == "粉 8" && message.id == "9")
+        #expect(message.user == "a/b@" && message.text == "好/坏" && message.color == 0x1E87F0 && message.badges.map(\.label) == ["粉 8"] && message.id == "9")
     }
 
     @Test func twitch() {
         let line = "@badge-info=subscriber/19;badges=;color=#1E90FF;display-name=Moo;emotes=25:2-6;id=abc :moo!moo@moo.tmi.twitch.tv PRIVMSG #x :😀 Kappa PepeLaugh ok\r\n"
         let decoded = Twitch.read(line + "PING :tmi.twitch.tv\r\n", book: ["PepeLaugh": smile])
         guard case .message(let message) = decoded.events.first else { Issue.record("no message"); return }
-        #expect(message.user == "Moo" && message.badge == "订阅 19" && message.userColor == 0x1E90FF)
+        #expect(message.user == "Moo" && message.badges.isEmpty && message.userColor == 0x1E90FF)
         #expect(message.text == "😀 Kappa PepeLaugh ok")
         #expect(message.parts.count == 5 && message.parts[3] == .emote(name: "PepeLaugh", url: smile))
         #expect(decoded.replies.count == 1)

@@ -87,14 +87,16 @@ public struct Twitch: LivePlatform {
             let login = try Self.login(id)
             let user = try await ask("{user(login:\"\(login)\"){id}}")["user"]["id"].string
             let shelf = user.isEmpty ? EmoteShelf() : await EmoteShelf.open { await EmoteBook.shared.book(platform: .twitch, userID: user) }
+            let marks = Shelf([String: ChatBadge]()) { await BadgeBook.twitch(login) }
+            marks.want()
             return SocketPlan(
                 url: URL(string: "wss://irc-ws.chat.twitch.tv:443")!,
                 hello: [.text("CAP REQ :twitch.tv/tags twitch.tv/commands"), .text("NICK justinfan\(Int.random(in: 10_000...99_999))"), .text("JOIN #\(login)")],
-                heartbeat: .text("PING :radar"), every: 60, silence: 150, read: { Self.read($0.string, book: shelf.book) })
+                heartbeat: .text("PING :radar"), every: 60, silence: 150, read: { Self.read($0.string, book: shelf.book, marks: marks.value) })
         }
     }
 
-    static func read(_ text: String, book: [String: URL]) -> Decoded {
+    static func read(_ text: String, book: [String: URL], marks: [String: ChatBadge] = [:]) -> Decoded {
         var out = Decoded()
         for line in text.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("PING") { out.replies.append(.text("PONG" + line.dropFirst(4))); continue }
@@ -120,24 +122,101 @@ public struct Twitch: LivePlatform {
                 if said.hasPrefix("\u{1}ACTION ") { said = String(said.dropFirst(8).prefix { $0 != "\u{1}" }) }
                 var parts = EmoteText.words(EmoteText.twitch(said, tag: tags["emotes"] ?? ""), book: book)
                 let name = tags["display-name"].flatMap { $0.isEmpty ? nil : $0 } ?? nick
-                var kind = ChatMessage.Kind.chat
+                var kind = ChatMessage.Kind.chat, tribute: Tribute?
                 if command == "USERNOTICE" {
                     let notice = unescape(tags["system-msg"] ?? "")
                     guard !notice.isEmpty || !parts.isEmpty else { continue }
+                    // A crowd of gifted subscriptions is announced as one and then again one by one.
+                    if tags["msg-id"] == "subgift", tags["msg-param-community-gift-id"]?.isEmpty == false { continue }
                     kind = .notice
-                    parts = [.text(notice + (parts.isEmpty || notice.isEmpty ? "" : " "))] + parts
-                } else if let bits = tags["bits"], let count = Int(bits) { kind = .highlight(price: "\(count) Bits", seconds: 20) }
-                guard !parts.isEmpty else { continue }
-                let months = (tags["badge-info"] ?? "").firstMatch(#"subscriber/([0-9]+)"#)
-                let mod = (tags["badges"] ?? "").contains("moderator/")
+                    tribute = given(tags)
+                    let words = tribute == nil ? notice : told(tribute!, tags)
+                    if !words.isEmpty { parts = [.text(words + (parts.isEmpty ? "" : "："))] + parts }
+                } else if let bits = tags["bits"], let count = Int(bits), count > 0 {
+                    kind = .highlight
+                    tribute = Tribute(.words, name: "Bits")
+                    tribute?.price = "\(count) Bits"
+                    tribute?.yuan = Double(count) * 0.07
+                    tribute?.tier = [10_000, 5000, 1000, 100].first { count >= $0 } ?? 1
+                    tribute?.seconds = count >= 5000 ? 120 : count >= 1000 ? 60 : count >= 100 ? 30 : 15
+                    parts = withoutCheers(parts, count)
+                }
+                guard !parts.isEmpty || tribute != nil else { continue }
                 out.events.append(.message(ChatMessage(
                     id: tags["id"] ?? UUID().uuidString, kind: kind, user: name, parts: parts,
-                    userColor: Bilibili.hex(tags["color"] ?? ""), badge: mod ? "管理" : months.map { "订阅 \($0)" })))
+                    userColor: Bilibili.hex(tags["color"] ?? ""), badges: badges(tags, marks), tribute: tribute)))
             case "CLEARMSG": if let id = tags["target-msg-id"] { out.events.append(.remove(id: id)) }
             default: break
             }
         }
         return out
+    }
+
+    private static func badges(_ tags: [String: String], _ marks: [String: ChatBadge]) -> [ChatBadge] {
+        (tags["badges"] ?? "").split(separator: ",").compactMap { item in
+            let key = String(item), kind = item.prefix { $0 != "/" }
+            if kind == "subscriber" || kind == "founder" {
+                // The picture stands for a step; the exact months are told apart.
+                let months = (tags["badge-info"] ?? "").firstMatch(#"(?:subscriber|founder)/([0-9]+)"#).flatMap { Int($0) }
+                return ChatBadge(kind == "founder" ? .founder : .subscriber, "订阅", level: months, picture: marks[key]?.picture)
+            }
+            if let mark = marks[key] { return mark }
+            return switch kind {
+            case "broadcaster": ChatBadge(.owner, "主播")
+            case "moderator", "lead_moderator": ChatBadge(.moderator, "管理")
+            case "vip": ChatBadge(.vip, "VIP")
+            case "partner": ChatBadge(.verified, "认证")
+            case "staff": ChatBadge(.staff, "Twitch 员工")
+            default: nil
+            }
+        }
+    }
+
+    private static func given(_ tags: [String: String]) -> Tribute? {
+        func number(_ key: String) -> Int { Int(tags["msg-param-" + key] ?? "") ?? 0 }
+        let plan = tags["msg-param-sub-plan"] ?? "", step = Int(plan) ?? 1000
+        var tribute: Tribute
+        switch tags["msg-id"] {
+        case "sub", "resub":
+            tribute = Tribute(.member, name: "订阅")
+            tribute.count = max(1, number("cumulative-months"))
+            tribute.price = plan == "Prime" ? "Prime" : "\(step / 1000) 级"
+        case "subgift", "submysterygift":
+            tribute = Tribute(.member, name: "赠送订阅")
+            tribute.count = max(1, number("mass-gift-count"))
+            tribute.price = "\(tribute.count) 份"
+        case "raid":
+            tribute = Tribute(.raid, name: "带队来访")
+            tribute.count = number("viewerCount")
+        default: return nil
+        }
+        tribute.tier = step
+        return tribute
+    }
+
+    private static func told(_ tribute: Tribute, _ tags: [String: String]) -> String {
+        switch tags["msg-id"] {
+        case "raid": "带着 \(tribute.count) 位观众来了"
+        case "submysterygift": "送出 \(tribute.count) 份订阅"
+        case "subgift": "送给 \(tags["msg-param-recipient-display-name"] ?? "一位观众") 一份订阅"
+        default: tribute.count > 1 ? "已订阅 \(tribute.count) 个月" : "订阅了频道"
+        }
+    }
+
+    /// `Cheer100` is how the bits were typed, not something that was said.
+    static func withoutCheers(_ parts: [ChatPart], _ bits: Int) -> [ChatPart] {
+        var left = bits
+        return parts.compactMap { part in
+            guard case .text(let text) = part else { return part }
+            let words = text.split(separator: " ", omittingEmptySubsequences: false).filter { word in
+                let digits = word.reversed().prefix { $0.isASCII && $0.isNumber }.count
+                guard digits > 0, digits < word.count, word.dropLast(digits).allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }), let count = Int(word.suffix(digits)), count > 0, count <= left else { return true }
+                left -= count
+                return false
+            }
+            let rest = words.joined(separator: " ")
+            return rest.trimmingCharacters(in: .whitespaces).isEmpty ? nil : .text(rest)
+        }
     }
 
     static func unescape(_ text: String) -> String {

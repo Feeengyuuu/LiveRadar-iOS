@@ -9,9 +9,10 @@ public enum ChatPart: Hashable, Sendable {
 public struct ChatMessage: Identifiable, Sendable, Hashable {
     public enum Kind: Sendable, Hashable {
         case chat
-        /// A paid highlight: its price text and how long the platform pins it.
-        case highlight(price: String, seconds: Int)
+        /// Words that were paid for.
+        case highlight
         case gift
+        /// Someone joined, stayed on or brought others along.
         case notice
     }
     public let id: String
@@ -22,19 +23,31 @@ public struct ChatMessage: Identifiable, Sendable, Hashable {
     public let color: UInt32?
     /// 0xRRGGBB for the sender's name, where the platform has one.
     public let userColor: UInt32?
-    public let badge: String?
-    public let at: Date
+    public let badges: [ChatBadge]
+    /// What was given, with a highlight, a gift or a notice.
+    public var tribute: Tribute?
+    /// The words in the language of whoever watches. `text` stays what was written.
+    public var translation: String?
+    public var at: Date
 
     public init(id: String = UUID().uuidString, kind: Kind = .chat, user: String, parts: [ChatPart],
-                color: UInt32? = nil, userColor: UInt32? = nil, badge: String? = nil, at: Date = .now) {
+                color: UInt32? = nil, userColor: UInt32? = nil, badges: [ChatBadge] = [], tribute: Tribute? = nil, at: Date = .now) {
         self.id = id
         self.kind = kind
         self.user = user
         self.parts = parts
         self.color = color
         self.userColor = userColor
-        self.badge = badge
+        self.badges = badges
+        self.tribute = tribute
         self.at = at
+    }
+
+    /// What to show: the translation with the emotes, or below what was written.
+    public func parts(original: Bool) -> [ChatPart] {
+        guard let translation else { return parts }
+        if original { return parts + [.text("\n" + translation)] }
+        return [.text(translation)] + parts.filter { if case .emote = $0 { true } else { false } }
     }
 
     public var text: String {

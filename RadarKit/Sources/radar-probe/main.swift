@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import RadarKit
 
@@ -7,11 +8,33 @@ import RadarKit
 // radar-probe engine <platform> <id> [seconds]
 let args = Array(CommandLine.arguments.dropFirst())
 func say(_ text: String) { print(text); fflush(stdout) }
+func page(_ url: URL) async -> String? { (try? await URLSession.shared.data(from: url)).map { String(decoding: $0.0, as: UTF8.self) } }
 
 if ProcessInfo.processInfo.environment["RADAR_TRACE"] != nil { SocketChat.trace = { print("   ~", $0) } }
 
 // RADAR_DOUYIN=made-up: opens Douyin's page as if signed in.
 if let value = ProcessInfo.processInfo.environment["RADAR_DOUYIN"] { Accounts.use(Account(.douyin, cookies: ["sessionid": value]), for: .douyin) }
+
+/// How many pictures a quality really gives in some seconds.
+@MainActor func frames(_ platform: Platform, _ id: String, _ quality: Quality, _ early: Bool) async -> String {
+    guard let play = try? await Platforms.service(platform).playback(id, prefer: quality.id, maxRank: 5), let source = play.sources.first else { return "\(quality.name) none" }
+    let list = LiveList(headers: source.headers)
+    let item = AVPlayerItem(asset: early ? list.asset(source.url, options: nil) : AVURLAsset(url: source.url)), output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+    item.add(output)
+    let player = AVPlayer(playerItem: item)
+    player.isMuted = true
+    player.play()
+    var count = 0
+    for _ in 0..<900 {
+        try? await Task.sleep(for: .milliseconds(20))
+        let now = item.currentTime()
+        if output.hasNewPixelBuffer(forItemTime: now), output.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: nil) != nil { count += 1 }
+    }
+    player.pause()
+    withExtendedLifetime(list) {}
+    let tags = early ? (await page(source.url) ?? "").split(separator: "\n").filter { $0.hasPrefix("#") && !$0.hasPrefix("#EXTINF") && !$0.hasPrefix("#EXT-X-PROGRAM") }.prefix(9).map { "\n     " + $0.prefix(110) }.joined() : ""
+    return "\(quality.name) \(early ? "ours" : "plain") frames \(count) size \(item.presentationSize) status \(item.status.rawValue) \(item.error?.localizedDescription ?? "")" + tags
+}
 
 switch args.first {
 case "suggest":
@@ -94,6 +117,20 @@ case "play", "engine":
             }
         }
     }
+case "lists":
+    // radar-probe lists <platform> <id>: the variants, and how many pictures each quality really gives in some seconds, with and without our playlist reader.
+    guard args.count > 2, let platform = Platform(rawValue: args[1]) else { say("?"); exit(2) }
+    let whole = try await Platforms.service(platform).playback(args[2], prefer: nil, maxRank: QualityRank.source)
+    if let master = whole.sources.last, let text = await page(master.url) {
+        for line in text.split(separator: "\n") where line.hasPrefix("#EXT-X-STREAM-INF") { say("  " + line.prefix(260)) }
+    }
+    // With `urls` behind it only the addresses, for another player.
+    if args.count > 3 {
+        for quality in whole.qualities where quality.rank > 1 { if let one = try? await Platforms.service(platform).playback(args[2], prefer: quality.id, maxRank: 5).sources.first { say("URL \(quality.id)=\(one.url.absoluteString)") } }
+        exit(0)
+    }
+    let tries = whole.qualities.filter { $0.rank > 1 }.prefix(3).flatMap { quality in [true, false].map { early in Task { @MainActor in await frames(platform, args[2], quality, early) } } }
+    for one in tries { say(await one.value) }
 case "words":
     // radar-probe words <platform> <id> [seconds] [language code]: what is said, and how long after it could be heard.
     guard args.count > 2, let platform = Platform(rawValue: args[1]), #available(macOS 26, *) else { say("?"); exit(2) }
@@ -175,7 +212,8 @@ case "chat":
                 count += 1
                 emotes += message.parts.filter { if case .emote = $0 { true } else { false } }.count
                 if message.color != nil || message.userColor != nil { coloured += 1 }
-                if count <= 4 { say("  [\(message.badge ?? "")] \(message.user): \(message.text)") }
+                if let given = message.tribute { say("  * \(given.name) x\(given.count) \(given.price) yuan=\(given.yuan.map { String($0) } ?? "?") \(given.seconds)s picture=\(given.picture != nil) face=\(given.avatar != nil) combo=\(given.combo ?? "-"): \(message.text)") }
+                if count <= 4 { say("  [\(message.badges.map(\.label).joined(separator: ", "))] \(message.user): \(message.text)") }
             case .connected: say("  connected")
             case .heat(let value): if count < 5 { say("  heat \(value)") }
             case .waiting(let wait, let reason): say("  retry in \(wait)s: \(reason)")

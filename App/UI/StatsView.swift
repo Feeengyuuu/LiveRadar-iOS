@@ -146,7 +146,7 @@ struct StatsView: View {
                 let room = keeper.log.rooms[one.id]
                 line(room?.name ?? one.id, one.seconds, of: sum.total, most: sum.rooms[0].seconds) {
                     RemoteImage(url: room?.avatar, pixels: 100).frame(width: 32, height: 32).clipShape(.circle)
-                        .overlay(alignment: .bottomTrailing) { PlatformLogo(Platform(rawValue: String(one.id.prefix { $0 != "|" })), size: 14).offset(x: 3, y: 3) }
+                        .overlay(alignment: .bottomTrailing) { if let platform = Platform(rawValue: String(one.id.prefix { $0 != "|" })) { PlatformMark(platform: platform, height: 15, edged: true).offset(x: 3, y: 3) } }
                 }
             }
             if sum.rooms.count > 8 { Text("还有 \(sum.rooms.count - 8) 位，一共 \(sum.rooms.dropFirst(8).reduce(0) { $0 + $1.seconds }.spent)").font(theme.small).foregroundStyle(theme.quiet) }

@@ -59,6 +59,7 @@ struct LiveWallView: View {
                 Button { Task { await store.refresh() } } label: { if store.refreshing { ProgressView() } else { Icon.refresh.image } }
                     .disabled(store.refreshing).accessibilityLabel("刷新").keyboardShortcut("r")
             }
+            ToolbarItem(placement: .topBarTrailing) { Button { Stage.shared.pick() } label: { Icon.together.image }.accessibilityLabel("同屏观看") }
             ToolbarItem(placement: .topBarTrailing) { Button { adding = true } label: { Icon.add.image }.accessibilityLabel("添加主播") }
         }
         .refreshable { await store.refresh() }
@@ -158,7 +159,7 @@ private struct WallHead: View {
         let on = platform == item
         return Button { platform = item } label: {
             HStack(spacing: 5) {
-                if let item { PlatformLogo(item, size: 20) }
+                if let item { PlatformMark(platform: item, height: 20, flipped: on) }
                 Text(name)
                 if count > 0 { Text("\(count)").font(theme.number).opacity(0.7) }
             }
@@ -238,13 +239,13 @@ struct RoomCard: View {
                 let small = space == .tight || space == .middle
                 HStack(spacing: small ? 9 : 11) {
                     Face(url: streamer.avatar, name: streamer.name, size: small ? 36 : 44).overlay { Circle().stroke(color, lineWidth: 2) }
-                        .overlay(alignment: .bottomTrailing) { if tight { PlatformLogo(platform, size: 17).offset(x: 5, y: 3) } }
+                        .overlay(alignment: .bottomTrailing) { if tight, let platform { PlatformMark(platform: platform, height: 18, edged: true, night: star).offset(x: 5, y: 3) } }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(streamer.name.spaced).font((tight ? theme.body : theme.heading).weight(star ? .heavy : .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                         // Emoji make a line taller and no title leaves none, so the line is held open by both kinds of letters: all cards are equally tall.
                         Text("字🎮").hidden().frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .leading) { Text((room?.title ?? "").spaced) }.font(small ? theme.small : theme.body).foregroundStyle(star ? .white.opacity(0.72) : theme.quiet).lineLimit(1)
                     }
-                    if !tight { PlatformLogo(platform, size: small ? 22 : 30) }
+                    if !tight { if let platform { PlatformMark(platform: platform, height: small ? 21 : 27, night: star, widest: 1.45) } else { PlatformLogo(nil, size: small ? 22 : 30) } }
                 }
                 .foregroundStyle(star ? .white : theme.text)
                 .padding(small ? 10 : 12).background { if !star { PlatformStrip(platform: platform, strength: replay ? 0.6 : 0.9) } }
@@ -316,13 +317,13 @@ struct SmallCard: View {
                     .overlay(alignment: .topLeading) {
                         if star { Icon.starFilled.image.font(.system(size: 11)).foregroundStyle(theme.star).shadow(color: .black.opacity(0.35), radius: 1).offset(x: -3, y: -3) }
                     }
-                    .overlay(alignment: .bottomTrailing) { if tight { PlatformLogo(platform, size: 17).offset(x: 5, y: 2) } }
+                    .overlay(alignment: .bottomTrailing) { if tight, let platform { PlatformMark(platform: platform, height: 18, edged: true, night: star).offset(x: 5, y: 2) } }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(streamer.name.spaced).font(theme.body.weight(star ? .heavy : .semibold)).foregroundStyle(star ? .white : theme.text).lineLimit(1).minimumScaleFactor(0.8)
                     Text(words).font(theme.small.weight(live ? .semibold : .regular)).foregroundStyle(live ? theme.live : replay ? theme.replay : star ? .white.opacity(0.7) : theme.quiet).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if !tight { PlatformLogo(platform, size: 20) }
+                if !tight { if let platform { PlatformMark(platform: platform, height: 20, night: star, widest: 1.45) } else { PlatformLogo(nil, size: 20) } }
             }
             .padding(.leading, 14).padding(.trailing, 10)
             .frame(maxWidth: .infinity, minHeight: 57)
@@ -339,6 +340,7 @@ struct StreamerMenu: View {
     let streamer: Streamer
     var body: some View {
         Button(streamer.favourite ? "移出最爱" : "加入最爱", systemImage: streamer.favourite ? Icon.starFilled.rawValue : Icon.star.rawValue) { RoomStore.shared.toggleStar(streamer) }
+        if streamer.key?.platform.joins == true, RoomStore.shared.state(streamer) == .live { Button("同屏观看", systemImage: Icon.together.rawValue) { Stage.shared.pick(adding: streamer) } }
         Button("取消关注", systemImage: Icon.trash.rawValue, role: .destructive) { RoomStore.shared.leaving = streamer }
     }
 }

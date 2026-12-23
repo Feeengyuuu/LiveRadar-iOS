@@ -118,10 +118,12 @@ public struct Douyu: LivePlatform {
     public func chat(_ id: String) -> AsyncStream<ChatEvent> {
         SocketChat.stream {
             let real = try await room(id)["room_id"].string, shelf = await EmoteShelf.open(EmoteBook.bundled["douyu"] ?? [:]) { await EmoteBook.shared.douyuBook(real) }
+            let gifts = Shelf([Int: GiftInfo]()) { await GiftBook.shared.douyu(real) }
+            gifts.want()
             return SocketPlan(
                 url: URL(string: "wss://danmuproxy.douyu.com:8506")!, headers: ["Origin": "https://www.douyu.com", "User-Agent": UserAgent.desktop],
                 hello: [.data(Self.packet("type@=loginreq/roomid@=\(real)/")), .data(Self.packet("type@=joingroup/rid@=\(real)/gid@=-9999/"))],
-                heartbeat: .data(Self.packet("type@=mrkl/")), every: 45, silence: 100, read: { try Self.read($0.bytes, shelf.book) })
+                heartbeat: .data(Self.packet("type@=mrkl/")), every: 45, silence: 100, read: { try Self.read($0.bytes, shelf.book, gifts.value) })
         }
     }
 
@@ -134,7 +136,7 @@ public struct Douyu: LivePlatform {
         return out + [0, 0] + body + [0]
     }
 
-    static func read(_ bytes: [UInt8], _ book: [String: URL] = EmoteBook.bundled["douyu"] ?? [:]) throws -> Decoded {
+    static func read(_ bytes: [UInt8], _ book: [String: URL] = EmoteBook.bundled["douyu"] ?? [:], _ gifts: [Int: GiftInfo] = [:]) throws -> Decoded {
         var out = Decoded(), reader = ByteReader(bytes)
         while reader.left >= 12 {
             let size = Int(try reader.le(4))
@@ -146,14 +148,56 @@ public struct Douyu: LivePlatform {
             case "loginres": out.events.append(.connected)
             case "chatmsg":
                 guard let text = fields["txt"], !text.isEmpty else { break }
-                let level = Int(fields["bl"] ?? "") ?? 0
                 out.events.append(.message(ChatMessage(id: fields["cid"] ?? UUID().uuidString, user: fields["nn"] ?? "", parts: EmoteText.brackets(text, book: book),
-                                                       color: colors[fields["col"] ?? ""],
-                                                       badge: level > 0 ? "\(fields["bnn"] ?? "") \(level)" : nil)))
+                                                       color: colors[fields["col"] ?? ""], badges: badges(fields))))
+            case "dgb": if let given = gift(fields, gifts) { out.events.append(.message(given)) }
+            case "comm_chatmsg": if let said = paid(fields, book) { out.events.append(.message(said)) }
             default: break
             }
         }
         return out
+    }
+
+    private static func badges(_ fields: [String: String]) -> [ChatBadge] {
+        var all = [ChatBadge]()
+        func number(_ key: String) -> Int { Int(fields[key] ?? "") ?? 0 }
+        if number("rg") == 4 { all.append(ChatBadge(.moderator, "房管")) } else if number("rg") == 5 { all.append(ChatBadge(.owner, "主播")) }
+        if number("nl") > 0 { all.append(ChatBadge(.noble, "贵族", level: number("nl"))) }
+        // A diamond fan's medal has a stone in it.
+        if number("bl") > 0, let name = fields["bnn"], !name.isEmpty { all.append(ChatBadge(.fan, name, level: number("bl"), edge: number("diaf") == 1 ? 0x7FE3FF : nil)) }
+        return all
+    }
+
+    private static func face(_ name: String?) -> URL? {
+        guard let name, !name.isEmpty else { return nil }
+        return URL(string: "https://apic.douyucdn.cn/upload/\(name)_middle.jpg")
+    }
+
+    static func gift(_ fields: [String: String], _ book: [Int: GiftInfo]) -> ChatMessage? {
+        let id = Int(fields["gfid"] ?? "") ?? 0, info = book[id], name = fields["gfn"].flatMap { $0.isEmpty ? nil : $0 } ?? info?.name ?? ""
+        guard !name.isEmpty, let user = fields["nn"] else { return nil }
+        let number = max(1, Int(fields["gfcnt"] ?? "") ?? 1)
+        var tribute = Tribute(.gift, name: name)
+        tribute.count = max(number, Int(fields["hits"] ?? "") ?? 1)
+        tribute.running = true
+        tribute.yuan = name.hasSuffix("荧光棒") ? 0 : info?.yuan.map { $0 * Double(tribute.count) }
+        tribute.picture = info?.picture
+        tribute.avatar = face(fields["ic"])
+        tribute.combo = "\(fields["uid"] ?? user)-\(id)"
+        return ChatMessage(kind: .gift, user: user, parts: [.text("赠送 \(number) 个\(name)")], badges: badges(fields), tribute: tribute)
+    }
+
+    /// 高能弹幕: an ordinary comment inside an envelope that says what it cost and how long it stays.
+    static func paid(_ fields: [String: String], _ book: [String: URL]) -> ChatMessage? {
+        let inside = Self.fields(fields["chatmsg"] ?? "")
+        guard fields["btype"] == "voiceDanmu", let text = inside["txt"], !text.isEmpty, let cost = Int(fields["cprice"] ?? "") else { return nil }
+        var tribute = Tribute(.words, name: "高能弹幕")
+        tribute.yuan = Double(cost) / 100
+        tribute.price = Tribute.yuan(Double(cost) / 100)
+        tribute.seconds = Int(fields["cet"] ?? "") ?? 60
+        tribute.avatar = face(inside["ic"])
+        return ChatMessage(id: "douyu-\(fields["vrid"] ?? UUID().uuidString)", kind: .highlight, user: inside["nn"] ?? "", parts: EmoteText.brackets(text, book: book),
+                           badges: badges(inside), tribute: tribute)
     }
 
     private static let colors: [String: UInt32] = ["1": 0xFF0000, "2": 0x1E87F0, "3": 0x7AC84B, "4": 0xFF7F00, "5": 0x9B39F4, "6": 0xFF69B4]

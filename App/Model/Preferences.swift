@@ -47,11 +47,24 @@ struct DanmakuOptions: Codable, Equatable {
     var gifts = false
     var words: [String] = []
     var patterns: [String] = []
+    /// Viewers who are not shown, as "platform|name".
+    var people: [String] = []
+}
+
+enum MosaicStyle: String, Codable { case main, even }
+
+/// Which gifts the chat mentions.
+enum GiftShow: String, Codable, CaseIterable, Identifiable {
+    case all = "全部", worth = "1 元以上", off = "不显示"
+    var id: Self { self }
+    /// A gift whose worth nobody knows counts as one that has some.
+    func shows(_ yuan: Double?) -> Bool { switch self { case .all: true; case .worth: (yuan ?? 1) >= 1; case .off: false } }
 }
 
 struct AppOptions: Codable, Equatable {
     var danmaku = DanmakuOptions()
     var captions = CaptionOptions()
+    var talk = TalkOptions()
     var wifiQuality = QualityLimit.source
     var cellularQuality = QualityLimit.high
     var latency = Latency.normal
@@ -61,6 +74,11 @@ struct AppOptions: Codable, Equatable {
     /// The system's small window shows comments and captions. It then has no pause button.
     var wordsInWindow = true
     var sideChat = true
+    /// How several rooms share the screen.
+    var mosaic = MosaicStyle.main
+    /// Paid words and gifts as cards on a picture that fills the screen.
+    var cards = true
+    var gifts = GiftShow.worth
     var showReplays = true
     var appearance = Appearance.system
     /// Leaving a room keeps it playing in a corner of the app.

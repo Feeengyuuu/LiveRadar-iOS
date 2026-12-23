@@ -113,10 +113,19 @@ struct DanmakuSettingsView: View {
                     preferences.options.danmaku.font = .imported
                 } catch { fontNote = "这个文件不能用作字体" }
             }
-            Section("内容") {
-                Toggle("醒目留言", isOn: $preferences.options.danmaku.highlights)
-                Toggle("礼物", isOn: $preferences.options.danmaku.gifts)
+            Section {
+                Picker("自动翻译成", selection: $preferences.options.talk.target) { ForEach(CaptionTarget.allCases) { Text($0.rawValue).tag($0) } }
+                Toggle("聊天栏同时显示原文", isOn: $preferences.options.talk.original).disabled(preferences.options.talk.target == .none)
+            } header: { Text("弹幕翻译") } footer: {
+                Text(Interpreter.available ? "翻译在手机上完成，内容不会上传。飞过的弹幕显示译文，聊天栏在原文下面显示译文。第一次遇到一种语言时，系统会问你要不要下载语言包。只翻译有意思的句子，表情和口号保持原样。" : "弹幕翻译需要 iOS 26 或更新的系统。")
             }
+            .disabled(!Interpreter.available)
+            Section {
+                Picker("聊天栏里的礼物", selection: $preferences.options.gifts) { ForEach(GiftShow.allCases) { Text($0.rawValue).tag($0) } }
+                Toggle("全屏时在画面上显示卡片", isOn: $preferences.options.cards)
+                Toggle("醒目留言也作为弹幕飞过", isOn: $preferences.options.danmaku.highlights)
+                Toggle("礼物也作为弹幕飞过", isOn: $preferences.options.danmaku.gifts)
+            } header: { Text("醒目留言和礼物") } footer: { Text("卡片显示在画面左侧，十几秒后收成小圆牌，点一下可以再展开。显示卡片时，醒目留言不再重复飞过。") }
             Section {
                 HStack {
                     TextField(regex ? "正则表达式" : "关键词", text: $word).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(add)
@@ -126,7 +135,15 @@ struct DanmakuSettingsView: View {
                 if bad { Text("这条正则表达式写法有误").foregroundStyle(.red).font(.caption) }
                 ForEach(preferences.options.danmaku.words, id: \.self) { Text($0) }.onDelete { preferences.options.danmaku.words.remove(atOffsets: $0) }
                 ForEach(preferences.options.danmaku.patterns, id: \.self) { Text("/\($0)/").monospaced() }.onDelete { preferences.options.danmaku.patterns.remove(atOffsets: $0) }
-            } header: { Text("屏蔽") } footer: { Text("匹配的内容不会出现在弹幕和聊天里。左滑可以删除。") }
+                ForEach(preferences.options.danmaku.people, id: \.self) { one in
+                    let parts = one.split(separator: "|", maxSplits: 1).map(String.init)
+                    HStack(spacing: 8) {
+                        if let platform = parts.first.flatMap(Platform.init(rawValue:)) { PlatformMark(platform: platform, height: 17) }
+                        Text(parts.last ?? one)
+                    }
+                }
+                .onDelete { preferences.options.danmaku.people.remove(atOffsets: $0) }
+            } header: { Text("屏蔽") } footer: { Text("匹配的内容和屏蔽的人不会出现在弹幕和聊天里。点飞着的弹幕，或长按聊天里的一条，也可以屏蔽。左滑可以删除。") }
         }
         .onChange(of: word) { bad = false }
     }

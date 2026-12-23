@@ -1,0 +1,22 @@
+{
+  "images": [
+    {
+      "filename": "mark-cctv.png",
+      "idiom": "universal"
+    },
+    {
+      "filename": "mark-cctv-dark.png",
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

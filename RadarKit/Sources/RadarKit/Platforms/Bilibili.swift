@@ -213,9 +213,12 @@ public struct Bilibili: LivePlatform {
         let join: [String: Any] = ["uid": Int(Accounts.current(.bilibili)?.userID ?? "") ?? 0, "roomid": room, "protover": 3, "buvid": visitor.buvid, "platform": "web",
                                    "type": 2, "key": answer["data"]["token"].string]
         let body = [UInt8](try JSONSerialization.data(withJSONObject: join))
+        // Paid comments that are still up. Without an answer the chat starts all the same.
+        let standing = try? await HTTP.json("\(api)/av/v1/SuperChat/getMessageList", query: [("room_id", String(room))], headers: Self.headers)
+        let before = (standing?["data"]["list"].list ?? []).filter { ($0["time"].int ?? 0) > 3 }.map { ChatEvent.message(Self.paid($0, left: $0["time"].int)) }
         return SocketPlan(url: url,
                           headers: ["User-Agent": UserAgent.desktop, "Origin": "https://live.bilibili.com", "Cookie": visitor.cookie],
-                          hello: [.data(Self.packet(7, body))], heartbeat: .data(Self.packet(2, [])), every: 30, silence: 75,
+                          hello: [.data(Self.packet(7, body))], heartbeat: .data(Self.packet(2, [])), every: 30, silence: 75, before: before,
                           read: { try Self.read($0.bytes) })
     }
 
@@ -259,22 +262,96 @@ public struct Bilibili: LivePlatform {
         SocketChat.trace?(command)
         if command.hasPrefix("DANMU_MSG") { return message(json["info"]).map { .message($0) } }
         switch command {
-        case "SUPER_CHAT_MESSAGE":
-            let data = json["data"]
-            return .message(ChatMessage(
-                id: "sc" + data["id"].string,
-                kind: .highlight(price: "¥" + data["price"].string, seconds: data["time"].int ?? 60),
-                user: data["user_info"]["uname"].string, parts: [.text(data["message"].string)],
-                color: hex(data["background_bottom_color"].string)))
+        case "SUPER_CHAT_MESSAGE": return .message(paid(json["data"]))
         case "SUPER_CHAT_MESSAGE_DELETE":
             return json["data"]["ids"][0].exists ? .remove(id: "sc" + json["data"]["ids"][0].string) : nil
         case "SEND_GIFT":
             let data = json["data"]
-            return .message(ChatMessage(kind: .gift, user: data["uname"].string,
-                                        parts: [.text("\(data["action"].string.isEmpty ? "投喂" : data["action"].string) \(data["num"].string) 个\(data["giftName"].string)")]))
+            let number = max(1, data["num"].int ?? 1), silver = data["coin_type"].string == "silver"
+            return .message(gift(data["giftName"].string, number, by: data["uname"].string, face: data["face"].url, verb: data["action"].string,
+                                 each: silver ? 0 : data["price"].double.map { $0 / 1000 }, picture: data["gift_info"]["img_basic"].url,
+                                 combo: data["batch_combo_id"].string, badges: medal(data["medal_info"])))
+        // The same, packed.
+        case "SEND_GIFT_V2": return (try? packedGift([UInt8](Data(base64Encoded: json["data"]["pb"].string) ?? Data()))).map { .message($0) }
+        // One purchase is announced up to three times; they share an id.
+        case "GUARD_BUY":
+            let data = json["data"]
+            return guardian(data["username"].string, level: data["guard_level"].int, months: data["num"].int, unit: "月", coins: data["price"].double)
+        case "USER_TOAST_MSG":
+            let data = json["data"]
+            return guardian(data["username"].string, level: data["guard_level"].int, months: data["num"].int, unit: data["unit"].string, coins: data["price"].double)
+        case "USER_TOAST_MSG_V2":
+            let data = json["data"], who = data["sender_uinfo"]["base"], pay = data["pay_info"]
+            return guardian(who["name"].string, level: data["guard_info"]["guard_level"].int, months: pay["num"].int, unit: pay["unit"].string, coins: pay["price"].double, face: who["face"].url)
         case "WATCHED_CHANGE": return json["data"]["num"].int.map { .heat($0) }
         default: return nil
         }
+    }
+
+    /// A paid comment, just made or from the list of those still up.
+    static func paid(_ data: JSON, left: Int? = nil) -> ChatMessage {
+        let price = data["price"].double ?? 0, step = steps.last { price >= $0.0 } ?? steps[0]
+        var tribute = Tribute(.words, name: "醒目留言")
+        tribute.price = Tribute.yuan(price)
+        tribute.yuan = price
+        tribute.seconds = left.map { max($0, step.1) } ?? data["time"].int ?? step.1
+        tribute.avatar = data["user_info"]["face"].url
+        tribute.head = hex(data["background_color"].string) ?? step.2
+        tribute.body = hex(data["background_bottom_color"].string) ?? step.3
+        let gone = left.map { max(0, tribute.seconds - $0) } ?? 0
+        return ChatMessage(id: "sc" + data["id"].string, kind: .highlight, user: data["user_info"]["uname"].string, parts: [.text(data["message"].string)],
+                           color: tribute.body, badges: medal(data["medal_info"]), tribute: tribute, at: .now - Double(gone))
+    }
+    /// From this price on: how long it stays, and the two colours, as on the site.
+    private static let steps: [(Double, Int, UInt32, UInt32)] = [
+        (0, 60, 0xEDF5FF, 0x2A60B2), (50, 120, 0xDBFFFD, 0x427D9E), (100, 300, 0xFFF1C5, 0xE2B52B), (500, 1800, 0xFFEAD2, 0xE09443),
+        (1000, 3600, 0xFFE7E4, 0xE54D4D), (2000, 7200, 0xFFD8D8, 0xAB1A32)]
+
+    static func gift(_ name: String, _ number: Int, by user: String, face: URL?, verb: String, each: Double?, picture: URL?, combo: String, badges: [ChatBadge]) -> ChatMessage {
+        var tribute = Tribute(.gift, name: name)
+        tribute.count = number
+        tribute.yuan = each.map { $0 * Double(number) }
+        tribute.picture = picture
+        tribute.avatar = face
+        tribute.combo = combo.isEmpty ? "\(user)-\(name)" : combo
+        return ChatMessage(kind: .gift, user: user, parts: [.text("\(verb.isEmpty ? "投喂" : verb) \(number) 个\(name)")], badges: badges, tribute: tribute)
+    }
+
+    static func packedGift(_ bytes: [UInt8]) throws -> ChatMessage? {
+        let all = try Proto(bytes), item = try Proto(all.bytes(10)), looks = try? Proto(item.bytes(35))
+        guard !item.text(2).isEmpty else { return nil }
+        var badges = [ChatBadge]()
+        if let who = try? Proto(all.bytes(15)), let medal = try? Proto(who.bytes(3)), let level = medal.numbers[2], level > 0 {
+            func color(_ field: Int) -> UInt32? { medal.numbers[field].flatMap { UInt32(exactly: $0) } }
+            badges = [ChatBadge(.fan, medal.text(1), level: Int(clamping: level), from: color(3), to: color(4), edge: color(5))]
+        }
+        return gift(item.text(2), max(1, Int(clamping: item.numbers[3] ?? 1)), by: all.text(2), face: JSON(all.text(3)).url, verb: item.text(18),
+                    each: item.text(8) == "silver" ? 0 : Double(item.numbers[5] ?? 0) / 1000, picture: JSON(looks?.text(1) ?? "").url, combo: item.text(12), badges: badges)
+    }
+
+    static func guardian(_ user: String, level: Int?, months: Int?, unit: String, coins: Double?, face: URL? = nil) -> ChatEvent? {
+        guard let level, (1...3).contains(level), !user.isEmpty else { return nil }
+        let name = ["总督", "提督", "舰长"][level - 1]
+        let number = max(1, months ?? 1)
+        var tribute = Tribute(.member, name: name)
+        tribute.tier = level
+        tribute.count = number
+        tribute.yuan = coins.map { $0 / 1000 }
+        tribute.price = tribute.yuan.flatMap { $0 > 0 ? Tribute.yuan($0) : nil } ?? ""
+        tribute.picture = guards[level]
+        tribute.avatar = face
+        tribute.seconds = level == 1 ? 600 : level == 2 ? 180 : 60
+        return .message(ChatMessage(id: "guard-\(user)-\(level)", kind: .notice, user: user, parts: [.text("开通了\(name)" + (number > 1 ? "，\(number) 个\(unit.isEmpty ? "月" : unit)" : ""))], tribute: tribute))
+    }
+    private static let guards = [1: "bf4f5ea4b54ca7bb358dec4e6c4afcc300c12eb9", 2: "62ac06fd72b05fe22be26426b9e1a8e1fc2c6b89", 3: "48360c8f3b7de8031e86ff1ef4a2dfc0ec2a61c2"]
+        .mapValues { URL(string: "https://i0.hdslb.com/bfs/live/\($0).png")! }
+
+    /// The medal as paid comments and gifts carry it.
+    private static func medal(_ info: JSON) -> [ChatBadge] {
+        guard let level = info["medal_level"].int, level > 0, !info["medal_name"].string.isEmpty else { return [] }
+        func color(_ key: String) -> UInt32? { info[key].int.flatMap { UInt32(exactly: $0) } }
+        return [ChatBadge(.fan, info["medal_name"].string, level: level, picture: guards[info["guard_level"].int ?? 0],
+                          from: color("medal_color_start"), to: color("medal_color_end"), edge: color("medal_color_border"))]
     }
 
     private static func message(_ info: JSON) -> ChatMessage? {
@@ -289,9 +366,12 @@ public struct Bilibili: LivePlatform {
             parts = EmoteText.brackets(text, book: book)
         }
         let color = meta[3].int.flatMap { $0 > 0 && $0 < 0xFF_FFFF ? UInt32($0) : nil }
-        let level = info[3][0].int ?? 0
-        return ChatMessage(user: info[2][1].string, parts: parts, color: color,
-                           badge: level > 0 ? "\(info[3][1].string) \(level)" : nil)
+        let medal = info[3], level = medal[0].int ?? 0
+        func tint(_ index: Int) -> UInt32? { medal[index].int.flatMap { UInt32(exactly: $0) } }
+        var badges = [ChatBadge]()
+        if info[2][2].int == 1 { badges.append(ChatBadge(.moderator, "房管")) }
+        if level > 0 { badges.append(ChatBadge(.fan, medal[1].string, level: level, picture: guards[medal[10].int ?? 0], from: tint(8), to: tint(9), edge: tint(7))) }
+        return ChatMessage(user: info[2][1].string, parts: parts, color: color, badges: badges)
     }
 
     static func hex(_ text: String) -> UInt32? { UInt32(text.trimmingCharacters(in: CharacterSet(charactersIn: "# ")), radix: 16) }

@@ -218,14 +218,34 @@ enum DouyinChat {
         switch outer.text(1) {
         case "WebcastChatMessage":
             let body = try Proto(outer.bytes(2)), user = try Proto(body.bytes(2)), words = body.text(3)
-            return words.isEmpty ? nil : ChatMessage(id: id, user: user.text(3), parts: EmoteText.brackets(words, book: book))
+            return words.isEmpty ? nil : ChatMessage(id: id, user: user.text(3), parts: EmoteText.brackets(words, book: book), badges: badges(user))
         case "WebcastEmojiChatMessage":
             let body = try Proto(outer.bytes(2)), user = try Proto(body.bytes(2)), words = body.text(5)
             // A sticker of its own; its picture lies somewhere inside.
-            if let url = picture(body.bytes(4)) { return ChatMessage(id: id, user: user.text(3), parts: [.emote(name: words.isEmpty ? "[表情]" : words, url: url)]) }
-            return words.isEmpty ? nil : ChatMessage(id: id, user: user.text(3), parts: EmoteText.brackets(words, book: book))
+            if let url = picture(body.bytes(4)) { return ChatMessage(id: id, user: user.text(3), parts: [.emote(name: words.isEmpty ? "[表情]" : words, url: url)], badges: badges(user)) }
+            return words.isEmpty ? nil : ChatMessage(id: id, user: user.text(3), parts: EmoteText.brackets(words, book: book), badges: badges(user))
+        case "WebcastGiftMessage":
+            let body = try Proto(outer.bytes(2)), user = try Proto(body.bytes(7)), gift = try Proto(body.bytes(15)), name = gift.text(16)
+            guard !name.isEmpty else { return nil }
+            func number(_ field: Int) -> Int { max(1, Int(clamping: body.numbers[field] ?? 1)) }
+            var tribute = Tribute(.gift, name: name)
+            // Given `group` at a time, for the `repeat`th time in a row.
+            tribute.count = number(4) * number(5)
+            tribute.running = true
+            // Ten coins to the yuan.
+            tribute.yuan = gift.numbers[12].map { Double($0) / 10 * Double(tribute.count) }
+            tribute.picture = picture(gift.bytes(1))
+            tribute.avatar = picture(user.bytes(9))
+            tribute.combo = "\(user.text(3))-\(name)-\(body.numbers[11] ?? 0)"
+            return ChatMessage(id: id, kind: .gift, user: user.text(3), parts: [.text("送出 \(number(4)) 个\(name)")], badges: badges(user), tribute: tribute)
         default: return nil
         }
+    }
+
+    /// The fan club's name and level.
+    private static func badges(_ user: Proto) -> [ChatBadge] {
+        guard let club = try? Proto(user.bytes(24)), let data = try? Proto(club.bytes(1)), let level = data.numbers[2], level > 0, level < 1000, !data.text(1).isEmpty else { return [] }
+        return [ChatBadge(.fan, data.text(1), level: Int(level))]
     }
 
     private static func picture(_ bytes: [UInt8], depth: Int = 0) -> URL? {

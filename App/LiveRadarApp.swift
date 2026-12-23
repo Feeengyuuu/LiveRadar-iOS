@@ -11,14 +11,25 @@ import SwiftUI
         #endif
     }
     var body: some Scene {
-        WindowGroup { RootView() }
+        WindowGroup {
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "gallery") { TributeGallery() } else { RootView() }
+            #else
+            RootView()
+            #endif
+        }
     }
 }
 
 /// Which room is open. The player covers everything else, or goes on in a corner once it was left.
 @Observable final class Stage {
     static let shared = Stage()
+    /// The room that is watched, or of several the one that was picked.
     private(set) var session: WatchSession?
+    /// All of them while there are several, in the order they are shown.
+    private(set) var rooms: [WatchSession] = []
+    /// Who is to be watched at once is being asked, starting with these.
+    var picking: [Streamer]?
     var showing = false { didSet { attend() } }
     /// The player is still in front, even while it is on its way out. Until it is gone it keeps the picture.
     private(set) var covered = false
@@ -28,18 +39,86 @@ import SwiftUI
     private(set) var card: String?
 
     /// Captions are read in the corner too, and in the system's window when that shows them.
-    private func attend() { if let session { session.watched = showing || (small && (!session.inPiP || session.lent)) } }
+    private func attend() { if let session { session.watched = rooms.isEmpty && showing || (small && (!session.inPiP || session.lent)) } }
 
     func open(_ streamer: Streamer, from card: String? = nil) {
         if session?.streamer.id == streamer.id { return expand(from: card) }
         end()
-        guard let next = WatchSession(streamer) else { return }
+        guard let next = make(streamer) else { return }
         session = next
+        expand(from: card)
+        next.start()
+    }
+
+    private func make(_ streamer: Streamer) -> WatchSession? {
+        guard let next = WatchSession(streamer) else { return nil }
         next.pip.onRestore = { [weak self] in self?.expand(from: nil, restoring: true) }
         // The system's window was closed, not opened up: that ends the room.
         next.onPiPEnd = { [weak self] in if self?.showing == false { self?.end() } }
-        expand(from: card)
-        next.start()
+        return next
+    }
+
+    // MARK: several rooms
+
+    /// Asks who is to be watched at once. Whatever plays now is among them.
+    func pick(adding streamer: Streamer? = nil) {
+        var start = rooms.isEmpty ? [session].compactMap { $0 } .filter { $0.key.platform.joins }.map(\.entry) : rooms.map(\.entry)
+        if let streamer, !start.contains(where: { $0.id == streamer.id }), start.count < Mosaic.most { start.append(streamer) }
+        picking = start
+    }
+
+    func together(_ list: [Streamer]) {
+        let list = list.filter { $0.key?.platform.joins == true }.prefix(Mosaic.most), before = rooms.isEmpty ? [session].compactMap { $0 } : rooms
+        guard list.count > 1 else { if let one = list.first { open(one) }; return }
+        let next = list.compactMap { one in before.first { $0.streamer.id == one.id } ?? make(one) }
+        guard next.count > 1 else { return }
+        // Four large pictures would be more than the line and the phone need.
+        next.forEach { $0.join(next.count > 2 ? .high : .fullHD) }
+        let going = !rooms.isEmpty
+        rooms = next
+        for room in before where !next.contains(where: { $0 === room }) { room.join(.high); room.close() }
+        if !next.contains(where: { $0 === session }) { session = next[0] }
+        for room in next {
+            room.chief = room === session
+            room.watched = false
+            // One is heard to begin with. Those that are here already stay as they were set.
+            if !going || !before.contains(where: { $0 === room }) { room.loud = room === session }
+        }
+        if !next.contains(where: \.loud) { session?.loud = true }
+        small = false
+        expand(from: nil)
+        for room in next where !before.contains(where: { $0 === room }) { room.start() }
+    }
+
+    /// Its chat is shown now. The sound comes along if the last one was the only one to be heard; a mix that was set by hand stays.
+    func choose(_ room: WatchSession) {
+        guard let old = session, room !== old, rooms.contains(where: { $0 === room }) else { return }
+        if rooms.filter(\.loud).map(\.streamer.id) == [old.streamer.id] { old.loud = false; room.loud = true }
+        old.chief = false
+        session = room
+        room.chief = true
+    }
+
+    func remove(_ room: WatchSession) {
+        guard rooms.count > 1 else { return }
+        if room === session, let other = rooms.first(where: { $0 !== room }) { choose(other) }
+        rooms.removeAll { $0 === room }
+        room.close()
+        if rooms.count == 1 { single() }
+    }
+
+    /// Goes on with the one that was picked.
+    func single() {
+        scatter()
+        attend()
+        session?.sharpen()
+    }
+
+    private func scatter() {
+        guard !rooms.isEmpty else { return }
+        for room in rooms where room !== session { room.close() }
+        rooms = []
+        session?.part()
     }
 
     func expand(from card: String?, restoring: Bool = false) {
@@ -47,6 +126,7 @@ import SwiftUI
         self.card = card
         covered = true
         showing = true
+        session.sharpen()
         // The picture comes back from the system's window. Expanding that window brings it back by itself.
         if session.inPiP, !restoring { session.pip.toggle() }
     }
@@ -58,10 +138,18 @@ import SwiftUI
         if Preferences.shared.options.miniPlayer, session.phase != .offline, !session.failed { small = true; showing = false } else { end() }
     }
 
+    /// Into the corner, over the pages, because it was asked for: even when leaving a room is set to end it.
+    func shrink() {
+        guard let session, !session.inPiP else { return leave() }
+        small = true
+        showing = false
+    }
+
     /// The player has left the screen.
     func uncovered() {
         guard !showing else { return }
         covered = false
+        scatter()
         if !small { leave() }
     }
 
@@ -76,6 +164,7 @@ import SwiftUI
     }
 
     func end() {
+        scatter()
         session?.close()
         session = nil
         showing = false
@@ -120,8 +209,12 @@ struct RootView: View {
         // The screen stays on while there is something to see.
         .onChange(of: stage.showing || (stage.small && stage.session?.phase == .playing)) { UIApplication.shared.isIdleTimerDisabled = $1 }
         .fullScreenCover(isPresented: $stage.showing, onDismiss: stage.uncovered) {
-            if let session = stage.session { WatchView(session: session, around: scheme).playerTransition(from: stage.card, in: cards) }
+            Group {
+                if stage.rooms.count > 1 { TogetherView(stage: stage, around: scheme) } else if let session = stage.session { WatchView(session: session, around: scheme) }
+            }
+            .playerTransition(from: stage.card, in: cards)
         }
+        .joining(inside: false)
         .alert("取消关注\(store.leaving?.name ?? "")？", isPresented: Binding { store.leaving != nil } set: { if !$0 { store.leaving = nil } }, presenting: store.leaving) { streamer in
             Button("取消关注", role: .destructive) { store.remove(streamer) }
             Button("保留", role: .cancel) {}
@@ -144,6 +237,16 @@ struct RootView: View {
                 let key = RoomKey(platform, String(text[text.index(after: split)...]))
                 stage.open(store.streamers.first { $0.key == key } ?? Streamer(key, name: key.id))
             }
+            #if DEBUG
+            // `-together "platform|id,platform|id"` starts with several.
+            if let text = UserDefaults.standard.string(forKey: "together") {
+                stage.together(text.split(separator: ",").compactMap { one in
+                    let part = one.split(separator: "|").map(String.init)
+                    guard part.count == 2, let platform = Platform(rawValue: part[0]) else { return nil }
+                    return store.streamers.first { $0.key == RoomKey(platform, part[1]) } ?? Streamer(RoomKey(platform, part[1]), name: part[1])
+                })
+            }
+            #endif
         }
         .onOpenURL { url in
             if let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value, let key = RoomLink.parse(text) {

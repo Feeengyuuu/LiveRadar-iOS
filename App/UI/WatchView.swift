@@ -21,6 +21,13 @@ struct WatchView: View {
     /// Kept here because turning the phone replaces the chat, and with it anything it had opened.
     @State private var signingIn: Platform?
     @State private var pinch: CGFloat = 1
+    /// The flying comment that was touched.
+    @State private var touched: Touched?
+    /// Something is being written, so the field stands above the keyboard.
+    @State private var writing = false
+    @State private var foot: CGFloat = 54
+    /// The keyboard's own movement, so that the field rides on it.
+    private static let ride = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500, initialVelocity: 0)
 
     /// The screen's edges, held at their widest. The status bar comes and goes with the controls, and nothing may move with it.
     private struct Held: Equatable { var size = CGSize.zero, edges = EdgeInsets() }
@@ -52,37 +59,54 @@ struct WatchView: View {
             let side = wide && session.key.platform.hasChat && preferences.options.sideChat && size.width - edge.leading - edge.trailing > 560
             let panel = book ? size.width - fold!.maxX - edge.trailing : min(340, max(230, size.width * 0.3))
             let tall = table ? fold!.minY - edge.top : min(size.width * 9 / 16, (size.height - edge.top - edge.bottom) * 0.6)
+            let lift = writing ? max(keyboard, edge.bottom) : edge.bottom
             let layout = wide ? AnyLayout(HStackLayout(spacing: side && book ? fold!.width : 0)) : AnyLayout(VStackLayout(spacing: table ? fold!.height : 0))
             layout {
-                stage(full: wide, always: always, inside: wide ? EdgeInsets(top: edge.top, leading: side ? 0 : edge.leading, bottom: edge.bottom, trailing: side ? 0 : edge.trailing) : EdgeInsets())
+                stage(full: wide, always: always, docked: wide && !side && preferences.options.cards, inside: wide ? EdgeInsets(top: edge.top, leading: side ? 0 : edge.leading, bottom: edge.bottom, trailing: side ? 0 : edge.trailing) : EdgeInsets(top: 0, leading: edge.leading, bottom: 0, trailing: edge.trailing))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(height: wide ? nil : tall)
                     .padding(.top, wide ? 0 : edge.top).padding(.leading, side ? edge.leading : 0)
+                    // Comments moved up over the keyboard are cut off for the eye only. What lies above them keeps its touches.
+                    .zIndex(1)
                 if !wide {
-                    VStack(spacing: 0) { header; ChatPanel(session: session); Composer(session: session, signingIn: $signingIn) }
-                        .padding(.bottom, max(keyboard, edge.bottom)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
+                    // The keyboard covers this. The newest comments are only moved up in front of it, nothing is laid out anew.
+                    VStack(spacing: 0) { header.zIndex(1); ChatPanel(session: session).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped() }
+                        .padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
                         .background(theme.background).transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if side {
-                    VStack(spacing: 0) { ChatPanel(session: session, overVideo: true); Composer(session: session, signingIn: $signingIn).environment(\.colorScheme, .dark) }
+                    ChatPanel(session: session, overVideo: true).scrollDismissesKeyboard(.immediately)
                         .background(theme.onStage.opacity(0.09)).clipShape(.rect(cornerRadius: theme.panelRadius))
-                        .padding(.top, max(8, edge.top)).padding(.bottom, max(8, keyboard, edge.bottom)).padding(.horizontal, 8)
+                        .padding(.top, max(8, edge.top)).padding(.bottom, max(8, edge.bottom)).padding(.horizontal, 8)
                         .frame(width: panel).padding(.trailing, edge.trailing)
                         .gesture(Across { if keyboard == 0 { chat($0, full: wide) } })
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
             .background { wide || table ? theme.stage : theme.background }
+            // One field for every layout, always there: turning the phone keeps what is written, and it can take the keyboard at once.
+            .overlay(alignment: .bottom) { if session.key.platform.canSend { field(wide: wide).padding(.leading, edge.leading).padding(.trailing, edge.trailing).offset(y: -lift) } }
+            .animation(still ? nil : Self.ride, value: lift)
             .overlay(alignment: wide ? .trailing : .bottom) {
                 PlayerPanel(title: "弹幕设置", open: $danmakuSheet, side: wide,
                             size: wide ? CGSize(width: min(400, size.width * 0.5) + edge.trailing, height: size.height) : CGSize(width: size.width, height: max(300, size.height - edge.top - tall - (table ? fold!.height : 0))),
                             inside: EdgeInsets(top: edge.top, leading: 0, bottom: max(keyboard, edge.bottom), trailing: edge.trailing)) { DanmakuSettingsView() }
             }
+            .overlay {
+                if let touched {
+                    ChatMenu(touched: touched, platform: session.key.platform, edges: edge) { deed in letGo(); session.desk.carry(out: deed, touched.message) } close: { letGo() }
+                }
+            }
+            .animation(still ? nil : .spring(duration: 0.26, bounce: 0.2), value: touched)
+            .sensoryFeedback(.selection, trigger: touched) { _, now in now != nil }
+            .chatDesk(session.desk, session, bottom: max(keyboard, edge.bottom))
             .animation(still ? nil : .spring(duration: 0.38, bounce: 0.12), value: side)
             .animation(still ? nil : .spring(duration: 0.45, bounce: 0.1), value: table)
             .animation(still ? nil : .spring(duration: 0.4, bounce: 0.1), value: chosen)
-            .animation(still ? nil : .spring(duration: 0.35, bounce: 0), value: keyboard)
+            .animation(still ? nil : Self.ride, value: keyboard)
             .onChange(of: Held(size: size, edges: now), initial: true) { held = settle(size, now) }
             .onChange(of: always) { if always { chosen = nil } }
+            // The place it was touched at is another one then.
+            .onChange(of: size) { letGo() }
             .onChange(of: size, initial: true) { roomy = min(size.width, size.height) > max(size.width, size.height) * 0.6 }
             .statusBarHidden(wide && !controls)
             .persistentSystemOverlays(wide && !controls ? .hidden : .automatic)
@@ -94,14 +118,19 @@ struct WatchView: View {
         .airy()
         // Pulling down is for the volume and the brightness; the button and the left edge close the player.
         .interactiveDismissDisabled()
+        .joining(inside: true)
         .onAppear {
             touch()
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "wide") { Task { try? await Task.sleep(for: .seconds(1.5)); turn(true) } }
             #endif
         }
-        .onDisappear { levels.restore(); hideTask?.cancel() }
+        .onDisappear { levels.restore(); hideTask?.cancel(); letGo() }
+        .environment(session.desk)
+        .onChange(of: session.desk.signIn) { if let platform = session.desk.signIn { signingIn = platform; session.desk.signIn = nil } }
+        .onChange(of: session.desk.settings) { if session.desk.settings { danmakuSheet = true; session.desk.settings = false } }
         .onChange(of: danmakuSheet) { touch() }
+        .onChange(of: writing) { if writing { hide() } }
         #if DEBUG
         .onChange(of: danmakuSheet) { FrameWatch.shared?.mark(danmakuSheet ? "open" : "closed") }
         .onChange(of: session.phase) { if session.phase == .playing, let watch = FrameWatch.shared { watch.mark("playing"); watch.play { danmakuSheet.toggle() } } }
@@ -117,16 +146,39 @@ struct WatchView: View {
         .sheet(item: $signingIn) { SignInView(platform: $0) }
     }
 
+    private func field(wide: Bool) -> some View {
+        Composer(session: session, signingIn: $signingIn, writing: $writing)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 }
+            .background { if wide { RoundedRectangle(cornerRadius: 27).fill(.ultraThinMaterial) } else { theme.background } }
+            .frame(maxWidth: wide ? 620 : .infinity).padding(.bottom, wide ? 6 : 0)
+            // Over the picture it only shows while something is written; until then a button of the controls stands for it.
+            .opacity(wide && !writing ? 0 : 1).allowsHitTesting(!wide || writing).accessibilityHidden(wide && !writing)
+            .animation(still ? nil : .easeOut(duration: 0.18), value: writing)
+            .environment(\.colorScheme, wide ? .dark : around)
+    }
+
+    private func write() {
+        let platform = session.key.platform
+        if Composer.ready(platform) { session.desk.typing = true } else { signingIn = platform }
+    }
+
+    private func stopWriting() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+
+    private func letGo() { if touched != nil { touched = nil; session.letDanmakuGo?() } }
+
     // MARK: picture
 
     private var embedded: Bool { if case .embed = session.surface { true } else { false } }
 
-    private func stage(full: Bool, always: Bool, inside: EdgeInsets) -> some View {
-        ZStack {
+    private func stage(full: Bool, always: Bool, docked: Bool, inside: EdgeInsets) -> some View {
+        // What a card shows need not fly past as well.
+        var danmaku = preferences.options.danmaku
+        if docked { danmaku.highlights = false }
+        return ZStack {
             theme.stage
             if case .embed(let url) = session.surface {
                 EmbedPlayer(url: url, session: session)
-                VideoSurface(session: session, surfaceID: session.surfaceID, scale: preferences.options.scale, danmaku: preferences.options.danmaku, topInset: 0, shape: .zero).allowsHitTesting(false)
+                VideoSurface(session: session, surfaceID: session.surfaceID, scale: preferences.options.scale, danmaku: danmaku, topInset: 0, shape: .zero).allowsHitTesting(false)
                 VStack {
                     HStack {
                         round(.back, "返回", close).floatingControls()
@@ -141,7 +193,7 @@ struct WatchView: View {
                 .sheet(isPresented: $site, onDismiss: { session.pageURL = nil; session.reload() }) { SiteView(platform: session.key.platform, url: url) }
                 .onChange(of: site) { if site { session.page?.loadHTMLString("", baseURL: nil) } }
             } else {
-                VideoSurface(session: session, surfaceID: session.surfaceID, scale: preferences.options.scale, danmaku: preferences.options.danmaku, topInset: controls ? topBar : 0, shape: CGSize(width: session.stats.width, height: session.stats.height))
+                VideoSurface(session: session, surfaceID: session.surfaceID, scale: preferences.options.scale, danmaku: danmaku, topInset: controls ? topBar : 0, shape: CGSize(width: session.stats.width, height: session.stats.height))
                     .scaleEffect(pinch)
                     .animation(still ? nil : .spring(duration: 0.35, bounce: 0.15), value: pinch == 1)
                 if preferences.options.captions.on, !over {
@@ -156,7 +208,7 @@ struct WatchView: View {
                 }
                 Color.clear.contentShape(.rect)
                     // One tap answers at once. There is no double tap, because waiting for one would delay it.
-                    .gesture(Tap { if danmakuSheet { danmakuSheet = false } else if controls { hide() } else { touch() } })
+                    .gesture(Tap { place in if writing { stopWriting() } else if danmakuSheet { danmakuSheet = false } else if let (message, frame) = session.holdDanmaku?(place) { touched = Touched(message: message, frame: frame) } else if controls { hide() } else { touch() } })
                     .gesture(Pinch { size in pinch = min(1.25, max(0.9, size)) } ended: { size in
                         pinch = 1
                         if size > 1.06 { preferences.options.scale = .fill } else if size < 0.95 { preferences.options.scale = .fit }
@@ -164,6 +216,7 @@ struct WatchView: View {
                     .accessibilityElement().accessibilityLabel("画面").accessibilityHint("显示或隐藏控制栏").accessibilityAddTraits(.isButton)
                     .accessibilityAction { controls ? hide() : touch() }
                 if full || !over { shade }
+                if docked, !over { tributes(inside).transition(.opacity) }
                 message.animation(.easeOut(duration: 0.2), value: session.phase)
                 // Kept in place while hidden, so an open menu survives and showing it again costs nothing.
                 overlay(full: full, always: always, inside: inside).allowsHitTesting(controls).accessibilityHidden(!controls)
@@ -179,6 +232,17 @@ struct WatchView: View {
         .environment(\.colorScheme, .dark)
         .animation(.easeOut(duration: 0.25), value: hasPicture)
         .onChange(of: session.phase, initial: true) { if session.phase == .playing { hasPicture = true } }
+    }
+
+    /// Paid words at the upper left and gifts at the lower left, clear of the controls while those are there.
+    private func tributes(_ inside: EdgeInsets) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TributeDock(session: session).padding(.top, controls ? topBar : inside.top + 12)
+            Spacer(minLength: 0)
+            GiftTray(session: session).padding(.bottom, inside.bottom + (controls ? 66 : 48))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inside.leading + 14)
+        .animation(still ? nil : .spring(duration: 0.32, bounce: 0.1), value: controls)
     }
 
     /// Keeps the controls readable over bright pictures.
@@ -232,7 +296,8 @@ struct WatchView: View {
                     }
                     .shadow(color: .black.opacity(0.6), radius: 3)
                     Spacer(minLength: 0)
-                    if session.canPiP || session.inPiP { round(.pip, "画中画") { session.pip.toggle() }.transition(.scale.combined(with: .opacity)) }
+                    if !over { round(.mini, "缩成小窗") { if !roomy { turn(false) }; Stage.shared.shrink() } }
+                    if session.key.platform.joins { round(.together, "同屏观看") { Stage.shared.pick() } }
                     sleepMenu
                 }
                 .padding(.horizontal, 12).padding(.top, 8 + inside.top).padding(.bottom, 6)
@@ -247,7 +312,17 @@ struct WatchView: View {
                         (preferences.options.captions.on ? Icon.captionsOn : .captionsOff).image.contentTransition(.symbolEffect(.replace)).font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .floatingControls()
-                    Spacer(minLength: 0)
+                    if full, session.key.platform.canSend {
+                        ViewThatFits(in: .horizontal) {
+                            Button(action: write) {
+                                Text(session.draft.isEmpty ? "发弹幕" : session.draft).lineLimit(1).font(theme.body).opacity(0.85)
+                                    .padding(.horizontal, 16).frame(minWidth: 120, idealWidth: 150, maxWidth: 340, minHeight: 44, alignment: .leading).contentShape(.capsule).floatingControls()
+                            }
+                            .buttonStyle(PressStyle()).accessibilityLabel("写弹幕")
+                            round(.write, "写弹幕", write)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else { Spacer(minLength: 0) }
                     if !over { qualityMenu }
                     if full {
                         scaleMenu.transition(.scale.combined(with: .opacity))
@@ -273,7 +348,6 @@ struct WatchView: View {
         .foregroundStyle(theme.onStage)
         .animation(still ? nil : controls ? .spring(duration: 0.32, bounce: 0.18) : .easeOut(duration: 0.2), value: controls)
         .animation(.easeOut(duration: 0.2), value: session.phase)
-        .animation(still ? nil : .spring(duration: 0.35, bounce: 0.15), value: session.canPiP)
     }
 
     private var over: Bool { switch session.phase { case .offline, .failed: true; default: false } }
@@ -339,7 +413,7 @@ struct WatchView: View {
         let platform = session.key.platform, color = theme.color(platform)
         return HStack(spacing: 13) {
             Face(url: session.avatar, name: session.name, size: 48).padding(3).overlay { Circle().strokeBorder(color, lineWidth: 2.5) }
-                .overlay(alignment: .bottomTrailing) { PlatformLogo(platform, size: 20).padding(1.5).background(theme.card, in: .rect(cornerRadius: 6)).offset(x: 4, y: 2) }
+                .overlay(alignment: .bottomTrailing) { PlatformMark(platform: platform, height: 23, edged: true).offset(x: 4, y: 2) }
             VStack(alignment: .leading, spacing: 5) {
                 Text((session.room?.title.isEmpty == false ? session.room!.title : session.name).spaced).font(theme.heading).lineLimit(2)
                 HStack(spacing: 7) {
@@ -362,7 +436,8 @@ struct WatchView: View {
         return Button {
             if let saved { RoomStore.shared.toggleStar(saved) } else { RoomStore.shared.add(session.entry); Task { await RoomStore.shared.refresh() } }
         } label: {
-            if let saved { (saved.favourite ? Icon.starFilled : .star).image.font(.system(size: 17, weight: .semibold)).foregroundStyle(saved.favourite ? theme.star : theme.quiet).frame(width: 38, height: 38).background(theme.card.opacity(0.92), in: .circle).frame(width: 44, height: 44) } else {
+            if let saved { (saved.favourite ? Icon.starFilled : .star).image.contentTransition(.symbolEffect(.replace)).font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(saved.favourite ? theme.star : theme.quiet).frame(width: 44, height: 44).contentShape(.rect) } else {
                 Text("关注").font(theme.body.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 36).foregroundStyle(theme.onAccent).background(theme.accent, in: .capsule)
             }
         }
@@ -421,9 +496,10 @@ private struct Slide: ViewModifier {
 
 // UIKit's own recognizers: the pinch takes no part until there are two fingers, so it cannot compete with dragging the player away.
 private struct Tap: UIGestureRecognizerRepresentable {
-    let act: () -> Void
+    /// With the place in the window. The window is always named: without one, a phone held sideways gives places that have not turned with it.
+    let act: (CGPoint) -> Void
     func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer { UITapGestureRecognizer() }
-    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) { if recognizer.state == .ended { act() } }
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) { if recognizer.state == .ended { act(recognizer.location(in: recognizer.view?.window)) } }
 }
 
 /// A sideways swipe with one finger, answered while the finger is still moving. True is to the left.
@@ -434,7 +510,7 @@ private struct Across: UIGestureRecognizerRepresentable {
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
         /// Text fields and rows that scroll sideways keep the swipe for themselves, and the left edge is for leaving.
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if touch.location(in: nil).x < 30 { return false }
+            if touch.location(in: touch.window).x < 30 { return false }
             var view = touch.view
             while let now = view, now !== recognizer.view {
                 if now is UITextField || now is UITextView { return false }
@@ -455,7 +531,7 @@ private struct Across: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         if recognizer.state == .began { context.coordinator.done = false }
         guard recognizer.state == .changed || recognizer.state == .ended, !context.coordinator.done else { return }
-        let moved = recognizer.translation(in: nil)
+        let moved = recognizer.translation(in: recognizer.view?.window)
         guard abs(moved.x) > 56, abs(moved.x) > abs(moved.y) * 1.8 else { return }
         context.coordinator.done = true
         act(moved.x < 0)

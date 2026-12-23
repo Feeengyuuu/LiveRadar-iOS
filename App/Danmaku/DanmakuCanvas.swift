@@ -27,12 +27,16 @@ final class DanmakuCanvas: UIView {
     }
     private final class Flight {
         let sprite: CALayer
+        let message: ChatMessage
+        let lane: Int
         var speed: CGFloat
         /// Counts the animations, so that the end of a replaced one is not taken for the end of the flight.
         var turn = 0
-        init(_ sprite: CALayer, _ speed: CGFloat) { self.sprite = sprite; self.speed = speed }
+        init(_ sprite: CALayer, _ message: ChatMessage, _ lane: Int, _ speed: CGFloat) { (self.sprite, self.message, self.lane, self.speed) = (sprite, message, lane, speed) }
     }
     private var flights: [ObjectIdentifier: Flight] = [:]
+    /// The one that was touched and stands still.
+    private var held: (flight: Flight, ring: CALayer)?
     private var waiting: [Waiting] = []
     private var lanes: [Lane] = []
     private var ticker: Timer?
@@ -68,6 +72,7 @@ final class DanmakuCanvas: UIView {
         waiting = []
         lanes = []
         flights = [:]
+        held = nil
         shown = 0
     }
 
@@ -114,7 +119,7 @@ final class DanmakuCanvas: UIView {
                 if age < 3 { left.append(item) }
                 continue
             }
-            fly(drawing, lane, y: first + height * CGFloat(lane), height: height)
+            fly(item.message, drawing, lane, y: first + height * CGFloat(lane), height: height)
         }
         waiting = left.suffix(120)
     }
@@ -127,7 +132,7 @@ final class DanmakuCanvas: UIView {
         for flight in flights.values {
             let at = (flight.sprite.presentation() ?? flight.sprite).position.x
             flight.speed *= factor
-            move(flight, from: at)
+            if held?.flight !== flight { move(flight, from: at) }
         }
         for lane in lanes.indices {
             lanes[lane].freeAt = now + max(0, lanes[lane].freeAt - now) / factor
@@ -152,7 +157,54 @@ final class DanmakuCanvas: UIView {
         CATransaction.commit()
     }
 
-    private func fly(_ drawing: Drawing, _ lane: Int, y: CGFloat, height: CGFloat) {
+    /// Stops the comment at this place of the window, puts a ring round it and says where it is.
+    func hold(at place: CGPoint) -> (ChatMessage, CGRect)? {
+        guard options.on, let window else { return nil }
+        let point = convert(place, from: window)
+        func frame(_ flight: Flight) -> CGRect { (flight.sprite.presentation() ?? flight.sprite).frame }
+        // Fingers are thick and comments fly on while they come down.
+        let near = flights.values.filter { frame($0).insetBy(dx: -12, dy: -3).contains(point) }
+        guard let flight = near.min(by: { abs(frame($0).midY - point.y) < abs(frame($1).midY - point.y) }) else { return nil }
+        letGo()
+        let here = frame(flight), sprite = flight.sprite, ring = CALayer()
+        ring.frame = sprite.bounds.insetBy(dx: -10, dy: 0)
+        ring.cornerRadius = 12
+        ring.cornerCurve = .continuous
+        ring.borderWidth = 2
+        ring.borderColor = UIColor(rgb: 0x5CC3F2).cgColor
+        ring.backgroundColor = UIColor(rgb: 0x5CC3F2).withAlphaComponent(0.12).cgColor
+        flight.turn += 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sprite.position.x = here.midX
+        sprite.removeAnimation(forKey: "fly")
+        sprite.zPosition = 1
+        sprite.addSublayer(ring)
+        CATransaction.commit()
+        held = (flight, ring)
+        // Nothing new starts in its line meanwhile.
+        if lanes.indices.contains(flight.lane) { lanes[flight.lane].freeAt = .infinity }
+        return (flight.message, convert(here, to: window))
+    }
+
+    /// The comment that was held flies on from where it is.
+    func letGo() {
+        guard let (flight, ring) = held else { return }
+        held = nil
+        ring.removeFromSuperlayer()
+        let sprite = flight.sprite, from = sprite.position.x, width = sprite.bounds.width
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sprite.position.x = -width / 2
+        sprite.zPosition = 0
+        CATransaction.commit()
+        move(flight, from: from)
+        if lanes.indices.contains(flight.lane) {
+            lanes[flight.lane] = Lane(freeAt: now + max(0, from + width / 2 + gap - size.width) / flight.speed, goneAt: now + max(0, from + width / 2) / flight.speed)
+        }
+    }
+
+    private func fly(_ message: ChatMessage, _ drawing: Drawing, _ lane: Int, y: CGFloat, height: CGFloat) {
         let (image, moving) = drawing
         let width = image.size.width, sprite = CALayer()
         sprite.contents = image.cgImage
@@ -167,7 +219,7 @@ final class DanmakuCanvas: UIView {
             picture.add(emote.animation(), forKey: "frames")
             sprite.addSublayer(picture)
         }
-        let speed = speed(width), flight = Flight(sprite, speed)
+        let speed = speed(width), flight = Flight(sprite, message, lane, speed)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.addSublayer(sprite)
@@ -209,8 +261,8 @@ enum DanmakuPainter {
             pieces.append(.words(fill, edge: line(.black), long, ink))
             width += long
         }
-        if case .highlight(let price, _) = message.kind { add("\(price) ", .systemYellow) }
-        for part in message.parts {
+        if message.kind == .highlight, let price = message.tribute?.price { add("\(price) ", .systemYellow) }
+        for part in message.parts(original: false) {
             switch part {
             case .text(let words): add(words.replacingOccurrences(of: "\n", with: " "), color)
             case .emote(let name, let url):
@@ -293,7 +345,7 @@ enum DanmakuPainter {
 }
 
 extension UIColor {
-    convenience init(rgb: UInt32) {
+    nonisolated convenience init(rgb: UInt32) {
         self.init(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
     /// Very dark colours disappear over video, so they are lightened and keep their hue.

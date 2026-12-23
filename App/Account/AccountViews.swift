@@ -38,7 +38,7 @@ struct AccountsView: View {
     private func row(_ platform: Platform) -> some View {
         let account = store.accounts[platform], old = store.expired.contains(platform)
         return HStack(spacing: 12) {
-            if let account, account.avatar != nil { Face(url: account.avatar, name: account.name, size: 38).overlay(alignment: .bottomTrailing) { PlatformLogo(platform, size: 16).offset(x: 3, y: 2) } } else {
+            if let account, account.avatar != nil { Face(url: account.avatar, name: account.name, size: 38).overlay(alignment: .bottomTrailing) { PlatformMark(platform: platform, height: 17, edged: true).offset(x: 3, y: 2) } } else {
                 PlatformLogo(platform, size: 38)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -287,6 +287,8 @@ struct Composer: View {
     @Environment(\.theme) private var theme
     @Bindable var session: WatchSession
     @Binding var signingIn: Platform?
+    /// The keyboard belongs to this field.
+    @Binding var writing: Bool
     private let accounts = AccountStore.shared
     @State private var sending = false
     @State private var problem: String?
@@ -301,8 +303,10 @@ struct Composer: View {
         #endif
     }
 
+    static func ready(_ platform: Platform) -> Bool { trial || AccountStore.shared.accounts[platform] != nil && !AccountStore.shared.expired.contains(platform) }
+
     var body: some View {
-        let platform = session.key.platform, ready = Self.trial || accounts.accounts[platform] != nil && !accounts.expired.contains(platform)
+        let platform = session.key.platform, ready = Self.ready(platform)
         if platform.canSend {
             VStack(alignment: .leading, spacing: 4) {
                 if let problem { Text(problem).font(theme.small).foregroundStyle(theme.live).padding(.horizontal, 6) }
@@ -329,6 +333,8 @@ struct Composer: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             .sensoryFeedback(.success, trigger: sent)
             .onChange(of: session.draft) { problem = nil }
+            .onChange(of: session.desk.typing, initial: true) { if session.desk.typing { session.desk.typing = false; typing = true } }
+            .onChange(of: typing) { writing = typing }
         }
     }
 
@@ -343,7 +349,11 @@ struct Composer: View {
                 // Kept when it fails, so nothing has to be typed twice.
                 session.draft = ""
                 sent += 1
-            } catch { problem = error.localizedDescription }
+            } catch {
+                problem = error.localizedDescription
+                // Back to the words, to change them or try again.
+                typing = true
+            }
         }
     }
 }

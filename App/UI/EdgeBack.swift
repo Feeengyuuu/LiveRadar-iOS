@@ -53,6 +53,6 @@ private struct EdgePan: UIGestureRecognizerRepresentable {
         return pan
     }
     func handleUIGestureRecognizerAction(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
-        act(recognizer.state, recognizer.translation(in: nil).x, recognizer.velocity(in: nil).x, recognizer.location(in: nil).y)
+        act(recognizer.state, recognizer.translation(in: recognizer.view?.window).x, recognizer.velocity(in: recognizer.view?.window).x, recognizer.location(in: recognizer.view?.window).y)
     }
 }

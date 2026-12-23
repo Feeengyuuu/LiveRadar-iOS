@@ -71,19 +71,85 @@ public struct Kick: LivePlatform {
             let token = answer["data"]["token"].string
             guard !token.isEmpty else { throw LiveError.refused("游客聊天令牌") }
             let user = channel["user_id"].string, shelf = await EmoteShelf.open { await EmoteBook.shared.book(platform: .kick, userID: user) }
+            let marks = Self.subscriberBadges(channel), number = channel["id"].int ?? 0
             let hello = String(decoding: try JSONSerialization.data(withJSONObject: ["id": 1, "connect": ["token": token]] as [String: Any]), as: UTF8.self)
             return SocketPlan(url: URL(string: "wss://realtime.us-east-1.platform.kick.com/connection/websocket")!,
-                              hello: [.text(hello)], every: 15, silence: 60, read: { Self.read($0.string, room: room, book: shelf.book) })
+                              hello: [.text(hello)], every: 15, silence: 60, read: { Self.read($0.string, room: room, channel: number, book: shelf.book, marks: marks) })
         }
     }
 
-    static func read(_ text: String, room: Int, book: [String: URL]) -> Decoded {
+    /// The channel's own subscriber pictures, by the months they start at.
+    static func subscriberBadges(_ channel: JSON) -> [(months: Int, picture: URL)] {
+        channel["subscriber_badges"].list.compactMap { item in item["badge_image"]["src"].url.map { (item["months"].int ?? 0, $0) } }.sorted { $0.months < $1.months }
+    }
+
+    private static func badges(_ identity: JSON, _ marks: [(months: Int, picture: URL)]) -> [ChatBadge] {
+        let own = identity["badges"].list.compactMap { item -> ChatBadge? in
+            let count = item["count"].int
+            return switch item["type"].string {
+            case "broadcaster": ChatBadge(.owner, "主播")
+            case "moderator": ChatBadge(.moderator, "管理")
+            case "vip": ChatBadge(.vip, "VIP")
+            case "og": ChatBadge(.founder, "OG")
+            case "founder": ChatBadge(.founder, "创始订阅")
+            case "verified": ChatBadge(.verified, "认证")
+            case "staff": ChatBadge(.staff, "Kick 员工")
+            case "sub_gifter": ChatBadge(.gifter, "送出订阅", level: count)
+            case "subscriber": ChatBadge(.subscriber, "订阅", level: count, picture: marks.last { $0.months <= count ?? 1 }?.picture)
+            default: nil
+            }
+        }
+        let general = identity["badges_v2"].list.compactMap { item in
+            item["image_url"].url.map { ChatBadge(.picture, item["name"].string == "level" ? "等级" : item["name"].string, level: item["metadata"]["level"].int, picture: $0) }
+        }
+        return own + general
+    }
+
+    /// Joining, staying and giving, none of which carry a chat message.
+    private static func gift(_ event: String, _ data: JSON) -> ChatMessage? {
+        switch event {
+        case "KicksGifted":
+            let gift = data["gift"], amount = gift["amount"].int ?? 0, said = data["message"].string, who = data["sender"]
+            guard amount > 0 else { return nil }
+            let slug = gift["gift_id"].string.replacingOccurrences(of: "_", with: "-")
+            var tribute = Tribute(said.isEmpty ? .gift : .words, name: gift["name"].string)
+            tribute.price = "\(amount) KICKs"
+            // A hundred are sold for a dollar.
+            tribute.yuan = Double(amount) * 0.07
+            tribute.picture = slug.isEmpty ? nil : URL(string: "https://files.kick.com/kicks/gifts/\(HTTP.escape(slug)).webp")
+            tribute.seconds = max(20, gift["pinned_time"].int.map { $0 > 10_000 ? $0 / 1_000_000_000 : $0 } ?? 0)
+            return ChatMessage(id: data["gift_transaction_id"].string.isEmpty ? UUID().uuidString : data["gift_transaction_id"].string, kind: said.isEmpty ? .gift : .highlight, user: who["username"].string,
+                               parts: said.isEmpty ? [.text("送出 \(gift["name"].string)")] : EmoteText.kick(said), userColor: Bilibili.hex(who["username_color"].string), tribute: tribute)
+        case "SubscriptionEvent":
+            let months = max(1, data["months"].int ?? 1)
+            var tribute = Tribute(.member, name: "订阅")
+            tribute.count = months
+            return ChatMessage(id: "sub-\(data["username"].string)-\(months)", kind: .notice, user: data["username"].string, parts: [.text(months > 1 ? "已订阅 \(months) 个月" : "订阅了频道")], tribute: tribute)
+        case "GiftedSubscriptionsEvent":
+            let count = max(1, data["gifted_usernames"].list.count)
+            var tribute = Tribute(.member, name: "赠送订阅")
+            tribute.count = count
+            tribute.price = "\(count) 份"
+            return ChatMessage(kind: .notice, user: data["gifter_username"].string.isEmpty ? "匿名观众" : data["gifter_username"].string, parts: [.text("送出 \(count) 份订阅")], tribute: tribute)
+        case "StreamHostEvent", "StreamHostedEvent":
+            let count = data["number_viewers"].int ?? 0
+            var tribute = Tribute(.raid, name: "带队来访")
+            tribute.count = count
+            return ChatMessage(kind: .notice, user: data["host_username"].string, parts: [.text("带着 \(count) 位观众来了")], tribute: tribute)
+        default: return nil
+        }
+    }
+
+    static func read(_ text: String, room: Int, channel: Int = 0, book: [String: URL], marks: [(months: Int, picture: URL)] = []) -> Decoded {
         var out = Decoded()
         for line in text.split(separator: "\n") {
             if line == "{}" { out.replies.append(.text("{}")); continue }
             guard let json = try? JSON(text: String(line)) else { continue }
             if json["id"].int == 1, json["connect"].exists {
-                out.replies.append(.text("{\"id\":2,\"subscribe\":{\"channel\":\"chatrooms.\(room).v2\"}}"))
+                // Comments come on the first, gifts and subscriptions on the others.
+                for (index, name) in ["chatrooms.\(room).v2", "channel_\(channel)", "chatroom_\(room)"].enumerated() {
+                    out.replies.append(.text("{\"id\":\(2 + index),\"subscribe\":{\"channel\":\"\(name)\"}}"))
+                }
             } else if json["id"].int == 2, json["subscribe"].exists { out.events.append(.connected) }
             let push = json["push"]["pub"]["data"]
             guard push.exists else { continue }
@@ -92,13 +158,10 @@ public struct Kick: LivePlatform {
             if event.contains("ChatMessage") || (event.isEmpty && data["content"].exists) {
                 let content = data["content"].string, sender = data["sender"]
                 guard !content.isEmpty else { continue }
-                let badges = sender["identity"]["badges"].list
-                let months = badges.first { $0["type"].string == "subscriber" }?["count"].int
                 out.events.append(.message(ChatMessage(
                     id: data["id"].string, user: sender["username"].string, parts: EmoteText.words(EmoteText.kick(content), book: book),
-                    userColor: Bilibili.hex(sender["identity"]["color"].string),
-                    badge: badges.contains { $0["type"].string == "moderator" } ? "管理" : months.map { "订阅 \($0)" })))
-            } else if event.contains("MessageDeleted") { out.events.append(.remove(id: data["message"]["id"].string)) }
+                    userColor: Bilibili.hex(sender["identity"]["color"].string), badges: badges(sender["identity"], marks))))
+            } else if event.contains("MessageDeleted") { out.events.append(.remove(id: data["message"]["id"].string)) } else if let given = gift(event.split(separator: "\\").last.map(String.init) ?? "", data) { out.events.append(.message(given)) }
         }
         return out
     }

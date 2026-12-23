@@ -18,7 +18,7 @@ import WebKit
     let streamer: Streamer
     let key: RoomKey
     private(set) var phase = Phase.loading {
-        didSet { if phase != oldValue { log("\(phase)"); WatchKeeper.shared.follow(self, playing: phase == .playing && !closed) } }
+        didSet { if phase != oldValue { log("\(phase)"); WatchKeeper.shared.follow(self, playing: phase == .playing && !closed && chief) } }
     }
     private(set) var surface = Surface.none
     private(set) var qualities: [Quality] = []
@@ -28,7 +28,14 @@ import WebKit
     private(set) var stats = EngineStats()
     private(set) var heat: Int?
     private(set) var messages: [ChatMessage] = []
-    private(set) var pinned: [ChatMessage] = []
+    /// What was paid for and is still up, the newest last.
+    private(set) var pinned: [Pinned] = []
+    /// Gifts of the last few seconds.
+    private(set) var tray: [ChatMessage] = []
+    @ObservationIgnored private var runs: [String: (message: ChatMessage, at: Date, listed: Bool)] = [:]
+    @ObservationIgnored private var updates: [String: ChatMessage] = [:]
+    @ObservationIgnored private var seen: [String: Date] = [:]
+    @ObservationIgnored private var trayAt: [String: Date] = [:]
     /// What is typed but not sent, kept while the chat is out of sight.
     var draft = ""
     /// Someone is reading further up: nothing may be taken away above, or the text would jump.
@@ -46,12 +53,40 @@ import WebKit
     @ObservationIgnored var pageURL: URL?
     private(set) var canPiP = false
     private(set) var sleepAt: Date?
+    /// Of several rooms on the screen this is the one that was picked: its chat is shown, and it is the one that counts as watched.
+    var chief = true {
+        didSet {
+            guard chief != oldValue, !closed, work != nil else { return }
+            WatchKeeper.shared.follow(self, playing: phase == .playing && chief)
+            nowPlaying()
+        }
+    }
+    /// Any number of them can be heard.
+    var loud = true { didSet { if loud != oldValue { mute() } } }
+    /// One of several. It then has no small window of the system, and leaves the sound to the others when it is closed.
+    private(set) var joined = false
+    /// The best quality while there are several.
+    @ObservationIgnored private var cap: QualityLimit?
+    private var maxRank: Int {
+        #if DEBUG
+        // `-rank 3` tries one quality, whatever is set.
+        let asked = UserDefaults.standard.integer(forKey: "rank")
+        if asked > 0 { return asked }
+        #endif
+        return min(Preferences.shared.maxRank, cap?.rawValue ?? .max)
+    }
+    @ObservationIgnored private var commands: [(MPRemoteCommand, Any)] = []
     /// Rises with every picture change, so that views can follow without comparing layers.
     private(set) var surfaceID = 0
 
     /// The danmaku canvas listens here.
     @ObservationIgnored var onDanmaku: ((ChatMessage) -> Void)?
+    /// Stops the flying comment at a place of the window, and lets it go again.
+    @ObservationIgnored var holdDanmaku: ((CGPoint) -> (ChatMessage, CGRect)?)?
+    @ObservationIgnored var letDanmakuGo: (() -> Void)?
+    @ObservationIgnored private(set) lazy var desk = { let desk = ChatDesk(); desk.session = self; return desk }()
     let captions = Captions()
+    let interpreter = Interpreter()
     @ObservationIgnored let pip = PictureInPicture()
     /// The small window was closed, rather than expanded.
     @ObservationIgnored var onPiPEnd: (() -> Void)?
@@ -115,6 +150,16 @@ import WebKit
         openChat()
         lookUp()
         #if DEBUG
+        // `-tributes YES` plays made-up gifts and paid words of this platform.
+        if UserDefaults.standard.bool(forKey: "tributes") {
+            Task { [weak self, key] in
+                try? await Task.sleep(for: .seconds(4))
+                for round in 0..<20 {
+                    for message in TributeSamples.play(key.platform, round) { self?.take(.message(message)); try? await Task.sleep(for: .milliseconds(700)) }
+                    try? await Task.sleep(for: .seconds(9))
+                }
+            }
+        }
         // `-sample "one|two"` lets chosen comments fly, to look at the type.
         if let sample = UserDefaults.standard.string(forKey: "sample")?.split(separator: "|").map(String.init) {
             Task { [weak self] in
@@ -130,6 +175,7 @@ import WebKit
     func close() {
         guard !closed else { return }
         closed = true
+        interpreter.stop()
         WatchKeeper.shared.follow(self, playing: false)
         work?.cancel()
         chatTask?.cancel()
@@ -146,9 +192,9 @@ import WebKit
         if pip.active { pip.toggle() } else { pip.detach() }
         notes.forEach(NotificationCenter.default.removeObserver)
         notes = []
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
+        for (command, target) in commands { command.removeTarget(target) }
+        commands = []
+        guard !joined else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -174,8 +220,8 @@ import WebKit
         on(UIApplication.didEnterBackgroundNotification) { [weak self] _ in self?.background(true) }
         on(UIApplication.willEnterForegroundNotification) { [weak self] _ in self?.background(false) }
         let remote = MPRemoteCommandCenter.shared()
-        remote.playCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
-        remote.pauseCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
+        commands = [(remote.playCommand, remote.playCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.resume() }; return .success }),
+                    (remote.pauseCommand, remote.pauseCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.pause() }; return .success })]
     }
 
     private func background(_ away: Bool) {
@@ -184,7 +230,7 @@ import WebKit
         guard !pip.active else { return }
         if away {
             guard phase != .paused else { return }
-            if Preferences.shared.options.backgroundAudio { hls?.detach(true) } else { pause(); pausedByBackground = true }
+            if Preferences.shared.options.backgroundAudio, loud { hls?.detach(true) } else { pause(); pausedByBackground = true }
         } else {
             hls?.detach(false)
             hls?.catchUp()
@@ -192,6 +238,39 @@ import WebKit
         }
     }
     @ObservationIgnored private var pausedByBackground = false
+
+    // MARK: several at once
+
+    func join(_ cap: QualityLimit) {
+        joined = true
+        self.cap = cap
+        pip.detach()
+    }
+
+    /// The others are gone.
+    func part() {
+        guard joined else { return }
+        joined = false
+        cap = nil
+        chief = true
+        loud = true
+        if case .layer(let layer) = surface { attach(layer) }
+    }
+
+    /// Back to the quality that is wanted for one room alone.
+    func sharpen() {
+        guard !joined, chosen == nil, phase == .playing, let quality, let best = QualityRank.pick(qualities, prefer: nil, maxRank: maxRank), best.rank > quality.rank else { return }
+        reload()
+    }
+
+    private func attach(_ layer: CALayer) {
+        pip.attach(layer, automatic: Preferences.shared.options.autoPiP, words: Preferences.shared.options.wordsInWindow ? WordsWindow(self) : nil)
+    }
+
+    private func mute() {
+        flv?.muted = Self.silent || !loud
+        hls?.player.isMuted = Self.silent || !loud
+    }
 
     // MARK: playback
 
@@ -260,7 +339,7 @@ import WebKit
         if attempts == 0 { phase = .loading }
         work = Task {
             do {
-                let ready = try await Platforms.service(key.platform).playback(key.id, prefer: chosen, maxRank: Preferences.shared.maxRank)
+                let ready = try await Platforms.service(key.platform).playback(key.id, prefer: chosen, maxRank: maxRank)
                 try Task.checkCancellation()
                 qualities = ready.qualities
                 quality = ready.current
@@ -295,7 +374,7 @@ import WebKit
             hls?.stop()
             let engine = flv ?? FLVEngine()
             if flv == nil {
-                engine.muted = Self.silent
+                engine.muted = Self.silent || !loud
                 engine.onState = { [weak self] in self?.engineChanged($0) }
                 engine.onStats = { [weak self] in self?.measured($0) }
                 flv = engine
@@ -306,7 +385,7 @@ import WebKit
             flv?.close()
             let engine = hls ?? HLSEngine()
             if hls == nil {
-                engine.player.isMuted = Self.silent
+                engine.player.isMuted = Self.silent || !loud
                 engine.onState = { [weak self] in self?.engineChanged($0) }
                 engine.onStats = { [weak self] in self?.measured($0) }
                 engine.onPaused = { [weak self] in self?.systemPaused($0) }
@@ -343,7 +422,7 @@ import WebKit
                 }
             }, position: { flv.position }), language, options)
         case .hls, .file:
-            let rank = Preferences.shared.maxRank
+            let rank = maxRank
             guard let sound = source.sound else { return captions.stop(options.on ? "这条线路取不到声音，不能生成字幕" : nil) }
             captions.follow(.init(id: sound.absoluteString, packets: { [key, chosen, line] again in
                 // An address that no longer answers is asked for anew.
@@ -374,7 +453,7 @@ import WebKit
         }
         surface = next
         surfaceID += 1
-        if case .layer(let layer) = next { pip.attach(layer, automatic: Preferences.shared.options.autoPiP, words: Preferences.shared.options.wordsInWindow ? WordsWindow(self) : nil) } else { pip.detach() }
+        if case .layer(let layer) = next, !joined { attach(layer) } else { pip.detach() }
     }
 
     private func engineChanged(_ state: EngineState) {
@@ -432,6 +511,47 @@ import WebKit
         }
     }
 
+    /// Takes away what a viewer has said, once they are blocked.
+    func forget(_ user: String) {
+        fresh.removeAll { $0.user == user }
+        messages.removeAll { $0.user == user }
+        held.removeAll { $0.user == user }
+        pinned.removeAll { $0.message.user == user }
+        tray.removeAll { $0.user == user }
+    }
+
+    private func fly(_ message: ChatMessage) { if lent { pip.words?.push(message) } else { onDanmaku?(message) } }
+
+    /// Sends the comment off in the viewer's language. When that takes too long it flies as it was written, and only the chat gets the translation.
+    private func interpreted(_ message: ChatMessage) -> Bool {
+        let options = Preferences.shared.options
+        var wanted = options.talk.target.code
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "talk") { wanted = "zh-Hans" }
+        #endif
+        guard let target = wanted else { interpreter.stop(); return false }
+        guard message.kind == .chat || message.kind == .highlight else { return false }
+        var waits = true, flown = false
+        let spoken = (options.captions.languages[streamer.id] ?? guessedLanguage).written
+        let hopeful = interpreter.translate(message, into: target, expected: spoken) { [weak self] text in
+            guard let self, !closed else { return }
+            var next = message
+            next.translation = text
+            updates[message.id] = next
+            if let index = pinned.firstIndex(where: { $0.id == message.id }) { pinned[index].message = next }
+            scheduleFlush()
+            if waits { waits = false; flown = true; fly(next) }
+        }
+        guard hopeful else { return false }
+        if !flown {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.6))
+                if waits { waits = false; self?.fly(message) }
+            }
+        }
+        return true
+    }
+
     private func take(_ event: ChatEvent) {
         switch event {
         case .connected: log("chat connected")
@@ -452,19 +572,67 @@ import WebKit
             pinned.removeAll { $0.id == id }
         case .message(let message):
             chatNote = nil
-            fresh.append(message)
-            if case .highlight(_, let seconds) = message.kind { pin(message, seconds) }
-            if !Blocklist.shared.blocks(message) { if lent { pip.words?.push(message) } else { onDanmaku?(message) } }
+            guard !Blocklist.shared.blocks(message, on: key.platform), isNew(message) else { return }
+            if !interpreted(message) { fly(message) }
+            if message.kind == .gift, message.tribute != nil { give(message) } else {
+                fresh.append(message)
+                if (message.tribute?.seconds ?? 0) > 0 { pin(message) }
+            }
             scheduleFlush()
         }
     }
 
-    private func pin(_ message: ChatMessage, _ seconds: Int) {
-        pinned.append(message)
-        if pinned.count > 6 { pinned.removeFirst() }
+    /// Paid words are sent again after every new connection, and a purchase may be announced in several ways.
+    private func isNew(_ message: ChatMessage) -> Bool {
+        guard message.tribute != nil, message.kind != .gift else { return true }
+        let last = seen.updateValue(.now, forKey: message.id)
+        return last.map { message.kind == .notice && $0.timeIntervalSinceNow < -120 } ?? true
+    }
+
+    /// Gifts given in one go are one line that counts up.
+    private func give(_ message: ChatMessage) {
+        guard let given = message.tribute else { return }
+        let key = given.combo ?? message.id, last = runs[key].flatMap { $0.at.timeIntervalSinceNow > -12 ? $0 : nil }
+        var now = message
+        if let last, let before = last.message.tribute {
+            let sum = before.joined(by: given)
+            now = ChatMessage(id: last.message.id, kind: .gift, user: message.user, parts: [.text("送出 \(sum.count) 个\(sum.name)")], userColor: message.userColor, badges: message.badges, tribute: sum)
+        }
+        let worth = now.tribute?.yuan, shown = Preferences.shared.options.gifts.shows(worth)
+        if runs.count > 300 { runs = runs.filter { $0.value.at.timeIntervalSinceNow > -12 } }
+        runs[key] = (now, .now, shown || last?.listed == true)
+        guard shown else { return }
+        if last?.listed == true { updates[now.id] = now } else { fresh.append(now) }
+        show(now)
+        // A rocket stays up like paid words do.
+        if (worth ?? 0) >= 500 { now.tribute?.seconds = 60; pin(now) }
+    }
+
+    private func show(_ message: ChatMessage) {
+        if let index = tray.firstIndex(where: { $0.id == message.id }) { tray[index] = message } else {
+            tray.append(message)
+            if tray.count > 2 { trayAt[tray.removeFirst().id] = nil }
+        }
+        trayAt[message.id] = .now
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(min(600, max(15, seconds))))
-            self?.pinned.removeAll { $0.id == message.id }
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, let last = trayAt[message.id], last.timeIntervalSinceNow < -4.9 else { return }
+            trayAt[message.id] = nil
+            tray.removeAll { $0.id == message.id }
+        }
+    }
+
+    private func pin(_ message: ChatMessage) {
+        let item = Pinned(message), rest = item.until.timeIntervalSinceNow
+        guard rest > 1 else { return }
+        if let index = pinned.firstIndex(where: { $0.id == item.id }) { pinned[index] = item } else {
+            // Those that were up before come at once, and in their own order.
+            pinned.insert(item, at: pinned.lastIndex { $0.from <= item.from }.map { $0 + 1 } ?? 0)
+        }
+        if pinned.count > 12 { pinned.removeFirst() }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(rest))
+            self?.pinned.removeAll { $0.id == item.id && $0.until <= .now + 0.5 }
         }
     }
 
@@ -476,8 +644,14 @@ import WebKit
             flush = nil
             guard !Task.isCancelled else { return }
             var known = Set((messages.suffix(80) + held.suffix(80)).map(\.id))
-            let new = fresh.filter { !Blocklist.shared.blocks($0) && known.insert($0.id).inserted }
+            let new = fresh.map { updates[$0.id] ?? $0 }.filter { !Blocklist.shared.blocks($0, on: key.platform) && known.insert($0.id).inserted }
             fresh = []
+            if !updates.isEmpty {
+                let updates = updates
+                self.updates = [:]
+                for index in messages.indices { if let next = updates[messages[index].id] { messages[index] = next } }
+                for index in held.indices { if let next = updates[held[index].id] { held[index] = next } }
+            }
             if reading, messages.count > 1500 { held = (held + new).suffix(Self.keep) } else { messages += new }
             trim()
         }
@@ -496,6 +670,7 @@ import WebKit
             guard !Task.isCancelled else { return }
             sleepAt = nil
             pause()
+            Stage.shared.rooms.forEach { $0.pause() }
         }
     }
 
@@ -511,7 +686,7 @@ import WebKit
         inPiP = on
         log("small window \(on)")
         if !on, was, !pip.returning { onPiPEnd?() }
-        if closed, !on { pip.detach() }
+        if closed || joined, !on { pip.detach() }
     }
 
     private func log(_ text: String) {
@@ -521,6 +696,7 @@ import WebKit
     }
 
     private func nowPlaying() {
+        guard chief else { return }
         var info: [String: Any] = [MPMediaItemPropertyTitle: room?.title ?? name, MPMediaItemPropertyArtist: name,
                                    MPNowPlayingInfoPropertyIsLiveStream: true, MPNowPlayingInfoPropertyPlaybackRate: phase == .playing ? 1.0 : 0.0]
         if case .offline = phase { info = [:] }
@@ -546,8 +722,9 @@ final class Blocklist {
     private var words: [String] = []
     private var patterns: [NSRegularExpression] = []
 
-    func blocks(_ message: ChatMessage) -> Bool {
+    func blocks(_ message: ChatMessage, on platform: Platform) -> Bool {
         let now = Preferences.shared.options.danmaku
+        if !now.people.isEmpty, now.people.contains(ChatDesk.name(message.user, platform)) { return true }
         if now.words != options.words || now.patterns != options.patterns {
             words = now.words.map { $0.lowercased() }
             patterns = now.patterns.compactMap { try? NSRegularExpression(pattern: $0, options: .caseInsensitive) }

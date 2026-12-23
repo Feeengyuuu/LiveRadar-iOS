@@ -88,6 +88,8 @@ public struct OfficialPage: LivePlatform {
 public extension Platform {
     /// Watched in the platform's own page.
     var isOfficialPage: Bool { [.kuaishou, .tiktok, .rumble, .cctv, .migu].contains(self) }
+    /// Can be watched beside others. A page of the platform's own cannot be muted from here.
+    var joins: Bool { hasRooms && !isOfficialPage && self != .youtube }
     /// Whether comments can be read here. Where they cannot, no room is kept for them beside the picture.
     var hasChat: Bool { hasRooms && !isOfficialPage && self != .acfun && self != .yy }
     /// Whether single rooms can be opened and followed. The others are only there as a site to sign in to and look around.

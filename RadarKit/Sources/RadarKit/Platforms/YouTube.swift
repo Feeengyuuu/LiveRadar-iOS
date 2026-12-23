@@ -75,7 +75,7 @@ public struct YouTube: LivePlatform {
             let chat = answer["continuationContents"]["liveChatContinuation"]
             guard chat.exists else { throw LiveError.offline }
             for action in chat["actions"].list {
-                if let message = Self.message(action["addChatItemAction"]["item"]) { output.yield(.message(message)) }
+                if let message = Self.message(action["addChatItemAction"]["item"]) ?? Self.standing(action["addLiveChatTickerItemAction"]["item"]) { output.yield(.message(message)) }
                 if action["removeChatItemAction"].exists { output.yield(.remove(id: action["removeChatItemAction"]["targetItemId"].string)) }
             }
             worked()
@@ -87,20 +87,76 @@ public struct YouTube: LivePlatform {
         }
     }
 
+    /// The row of paid messages above the chat, which also holds those from before one came in.
+    static func standing(_ item: JSON) -> ChatMessage? {
+        let row = item["liveChatTickerPaidMessageItemRenderer"]
+        guard var message = message(row["showItemEndpoint"]["showLiveChatItemEndpoint"]["renderer"]), let whole = row["fullDurationSec"].int, let left = row["durationSec"].int, left > 3 else { return nil }
+        message.tribute?.seconds = whole
+        message.at = .now - Double(max(0, whole - left))
+        return message
+    }
+
     static func message(_ item: JSON) -> ChatMessage? {
-        let paid = item["liveChatPaidMessageRenderer"]
-        let body = paid.exists ? paid : item["liveChatTextMessageRenderer"]
+        let paid = item["liveChatPaidMessageRenderer"], sticker = item["liveChatPaidStickerRenderer"], member = item["liveChatMembershipItemRenderer"]
+        let crowd = item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"]["header"]["liveChatSponsorshipsHeaderRenderer"]
+        let body = [paid, sticker, member, crowd].first { $0.exists } ?? item["liveChatTextMessageRenderer"]
         guard body.exists else { return nil }
-        let parts = body["message"]["runs"].list.compactMap { run -> ChatPart? in
+        var parts = parts(body["message"]), kind = ChatMessage.Kind.chat, tribute: Tribute?
+        let face = body["authorPhoto"]["thumbnails"].list.last?["url"].url
+        func color(_ key: String) -> UInt32? { body[key].int.map { UInt32(truncatingIfNeeded: $0) & 0xFF_FFFF } }
+        if paid.exists || sticker.exists {
+            kind = .highlight
+            var given = Tribute(.words, name: paid.exists ? "Super Chat" : "Super Sticker")
+            given.price = body["purchaseAmountText"]["simpleText"].string
+            given.head = color("headerBackgroundColor") ?? color("moneyChipBackgroundColor")
+            given.body = color("bodyBackgroundColor") ?? color("backgroundColor")
+            given.seconds = stays[given.head ?? 0] ?? 60
+            given.picture = sticker["sticker"]["thumbnails"].list.last?["url"].url
+            tribute = given
+        } else if member.exists {
+            kind = .notice
+            tribute = Tribute(.member, name: "会员")
+            let milestone = Self.parts(member["headerPrimaryText"])
+            if let months = milestone.compactMap({ if case .text(let text) = $0 { text.firstMatch("([0-9]+)").flatMap { Int($0) } } else { nil } }).first { tribute?.count = months }
+            parts = [.text(milestone.isEmpty ? "加入了会员" : "已是会员 \(tribute?.count ?? 1) 个月") ] + (parts.isEmpty ? [] : [.text("：")] + parts)
+        } else if crowd.exists {
+            kind = .notice
+            let count = Self.parts(crowd["primaryText"]).compactMap { if case .text(let text) = $0 { text.firstMatch("([0-9]+)").flatMap { Int($0) } } else { nil } }.first ?? 1
+            tribute = Tribute(.member, name: "赠送会员")
+            tribute?.count = count
+            tribute?.price = "\(count) 份"
+            parts = [.text("送出 \(count) 份会员")]
+        }
+        guard tribute != nil || !parts.isEmpty else { return nil }
+        tribute?.avatar = face
+        let id = body["id"].string.isEmpty ? item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"]["id"].string : body["id"].string
+        return ChatMessage(id: id.isEmpty ? UUID().uuidString : id, kind: kind, user: body["authorName"]["simpleText"].string, parts: parts, badges: badges(body["authorBadges"]), tribute: tribute)
+    }
+
+    private static func parts(_ text: JSON) -> [ChatPart] {
+        text["runs"].list.compactMap { run -> ChatPart? in
             if run["text"].exists { return .text(run["text"].string) }
             let emoji = run["emoji"]
             if !emoji["isCustomEmoji"].bool, !emoji["emojiId"].string.isEmpty { return .text(emoji["emojiId"].string) }
             guard let url = emoji["image"]["thumbnails"].list.last?["url"].url else { return nil }
             return .emote(name: emoji["shortcuts"][0].string, url: url)
         }
-        guard paid.exists || !parts.isEmpty else { return nil }
-        return ChatMessage(id: body["id"].string,
-                           kind: paid.exists ? .highlight(price: paid["purchaseAmountText"]["simpleText"].string, seconds: 60) : .chat,
-                           user: body["authorName"]["simpleText"].string, parts: parts)
     }
+
+    private static func badges(_ list: JSON) -> [ChatBadge] {
+        list.list.compactMap { item in
+            let badge = item["liveChatAuthorBadgeRenderer"]
+            // A channel's members carry its own picture.
+            if let url = badge["customThumbnail"]["thumbnails"].list.last?["url"].url { return ChatBadge(.picture, "会员", picture: url) }
+            return switch badge["icon"]["iconType"].string {
+            case "OWNER": ChatBadge(.owner, "主播")
+            case "MODERATOR": ChatBadge(.moderator, "管理")
+            case "VERIFIED": ChatBadge(.verified, "认证")
+            default: nil
+            }
+        }
+    }
+
+    /// The colour of the head tells how much was paid, and with it how long it stays.
+    private static let stays: [UInt32: Int] = [0x1565C0: 15, 0x00B8D4: 30, 0x00BFA5: 120, 0xFFB300: 300, 0xE65100: 600, 0xC2185B: 1800, 0xD00000: 3600]
 }

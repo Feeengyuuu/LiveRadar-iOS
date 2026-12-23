@@ -126,6 +126,7 @@ struct MatchesView: View {
 
 struct MatchCard: View {
     @Environment(\.theme) private var theme
+    @Environment(\.colorScheme) private var scheme
     let match: Match
     @State private var choosing = false
     @State private var chosen: Streamer?
@@ -207,8 +208,9 @@ struct MatchCard: View {
     private func side(_ one: Match.Side, against other: Match.Side) -> some View {
         let lost = match.state == .over && match.scored && one.score < other.score
         return HStack(spacing: 9) {
-            Group { if one.known, one.logo != nil { RemoteImage(url: one.logo, pixels: 90) } else { Image(systemName: "questionmark").font(.caption).foregroundStyle(theme.quiet).frame(maxWidth: .infinity, maxHeight: .infinity).background(.gray.opacity(0.18)) } }
-                .frame(width: 26, height: 26).clipShape(.rect(cornerRadius: 6))
+            // A thin light keeps a dark crest visible at night, and a thin shade a white one by day.
+            Group { if one.known, one.logo != nil { RemoteImage(url: one.logo, pixels: 120, bare: true).shadow(color: scheme == .dark ? .white.opacity(0.55) : .black.opacity(0.35), radius: 0.8) } else { Image(systemName: "questionmark").font(.callout.weight(.semibold)).foregroundStyle(theme.quiet) } }
+                .frame(width: 32, height: 32)
             Text(one.name).font(theme.body.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 4)
             if match.scored { Text("\(one.score)").font(.headline.monospacedDigit()) }

@@ -16,6 +16,8 @@ struct VideoSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> VideoStageView {
         let view = VideoStageView()
         session.onDanmaku = { [weak view] in view?.canvas.push($0) }
+        session.holdDanmaku = { [weak view] in view?.canvas.hold(at: $0) }
+        session.letDanmakuGo = { [weak view] in view?.canvas.letGo() }
         return view
     }
     func updateUIView(_ view: VideoStageView, context: Context) {

@@ -9,8 +9,18 @@ final class WatchTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
-        XCUIDevice.shared.orientation = .portrait
+        // HINGE=180 runs a folding phone opened up, 90 half open. Closed otherwise.
+        if let hinge = XCUIDevice.shared.hinge {
+            let angle = Double(ProcessInfo.processInfo.environment["HINGE"] ?? "") ?? 0
+            if abs(hinge.angle - angle) > 1 { hinge.angle = angle; sleep(3) }
+            opened = angle > 0
+        }
+        lay(.portrait)
     }
+    /// Opened up, a folding phone held upright has a screen that is wider than high.
+    private var opened = false
+    private func lay(_ way: UIDeviceOrientation) { XCUIDevice.shared.orientation = opened ? (way.isPortrait ? .landscapeLeft : .portrait) : way }
+
     override func tearDown() { app.terminate() }
 
     private func launch(_ arguments: String...) {
@@ -26,8 +36,8 @@ final class WatchTests: XCTestCase {
         add(shot)
     }
 
-    /// Beside the middle, where the pause button is.
-    private func touchPicture() { app.buttons["画面"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.4)).tap() }
+    /// Beside the middle, where the pause button is, and below the comments, because touching one opens its menu.
+    private func touchPicture() { app.buttons["画面"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.66)).tap() }
 
     /// The controls hide by themselves, so they are brought back when needed.
     private func press(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -36,6 +46,7 @@ final class WatchTests: XCTestCase {
             touchPicture()
             _ = target.waitForExistence(timeout: 1.5)
         }
+        if !target.exists { keep("no " + name) }
         XCTAssertTrue(target.exists, "no \(name)", file: file, line: line)
         target.tap()
     }
@@ -54,7 +65,8 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(app.buttons["退出全屏"].waitForExistence(timeout: 5) || { touchPicture(); return button("退出全屏").waitForExistence(timeout: 3) }())
         let window = app.windows.firstMatch.frame
         XCTAssertGreaterThan(app.buttons["画面"].firstMatch.frame.height, window.height * 0.8)
-        if UIDevice.current.userInterfaceIdiom == .phone { XCTAssertGreaterThan(window.width, window.height) }
+        // Only a narrow screen is turned on its side.
+        if min(window.width, window.height) < max(window.width, window.height) * 0.6 { XCTAssertGreaterThan(window.width, window.height) }
         press("退出全屏")
         press("返回")
         XCTAssertTrue(app.navigationBars["直播"].waitForExistence(timeout: 5))
@@ -64,8 +76,8 @@ final class WatchTests: XCTestCase {
     /// Showing and hiding the controls must leave the picture exactly where it was.
     func testPictureStaysPut() {
         // Held sideways a large screen has no full-screen button, and the test before may have left it so.
-        XCUIDevice.shared.orientation = .portrait
-        launch("-open", room)
+        lay(.portrait)
+        launch("-open", room, "-hold", "YES")
         let picture = app.buttons["画面"].firstMatch
         XCTAssertTrue(picture.waitForExistence(timeout: 10))
         func check(_ place: String) {
@@ -89,7 +101,7 @@ final class WatchTests: XCTestCase {
         check("full")
         press("退出全屏")
         sleep(2)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        lay(.landscapeLeft)
         sleep(2)
         check("turned")
     }
@@ -130,19 +142,36 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(ordered())
     }
 
+    /// The star beside the title is lit for a favourite, and a touch changes it.
+    func testStarInRoom() {
+        launch("-open", room)
+        let lit = button("移出最爱"), plain = button("加入最爱")
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(lit.waitForExistence(timeout: 5) || plain.exists)
+        sleep(4)
+        for _ in 0..<2 {
+            let was = lit.exists
+            keep(was ? "lit" : "plain")
+            (was ? lit : plain).tap()
+            XCTAssertTrue((was ? plain : lit).waitForExistence(timeout: 4))
+            sleep(1)
+        }
+    }
+
     /// On its side a swipe to the left brings the chat, one to the right sends it off, and neither leaves the player.
     func testSwipesForChat() {
         launch("-open", room)
         let picture = app.buttons["画面"].firstMatch
         XCTAssertTrue(picture.waitForExistence(timeout: 10))
-        XCUIDevice.shared.orientation = .landscapeLeft
+        lay(.landscapeLeft)
         sleep(3)
         func swipe(_ from: CGFloat, _ by: CGFloat) {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.42))
+            let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.42))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: by, dy: 6)), withVelocity: .default, thenHoldForDuration: 0.05)
             sleep(2)
         }
-        let whole = app.frame.width
+        // The app itself still has its old frame after turning a phone that was opened up.
+        let whole = app.windows.firstMatch.frame.width
         // The last test may have left the chat open.
         if picture.frame.width < whole * 0.85 { swipe(0.3, 200) }
         swipe(0.6, -200)
@@ -162,12 +191,12 @@ final class WatchTests: XCTestCase {
 
     /// From the left edge to the right leaves the player, wherever it starts. A short or withdrawn pull does not.
     func testEdgeLeaves() {
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
         launch("-open", room)
         let picture = app.buttons["画面"].firstMatch, mini = app.buttons["mini"].firstMatch
         XCTAssertTrue(picture.waitForExistence(timeout: 10))
         func pull(_ height: CGFloat, _ by: CGFloat, _ speed: XCUIGestureVelocity = .default, hold: Double = 0.3) {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: height)).withOffset(CGVector(dx: 1, dy: 0))
+            let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: height)).withOffset(CGVector(dx: 1, dy: 0))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: by, dy: 4)), withVelocity: speed, thenHoldForDuration: hold)
         }
         func left(_ name: String) {
@@ -182,7 +211,7 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(picture.exists, "a short pull closed it")
         pull(0.2, 170); left("on the picture"); back()
         pull(0.7, 170); left("on the chat"); back()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        lay(.landscapeLeft)
         sleep(3)
         // The chat beside the picture must be as it was.
         let before = picture.frame.width
@@ -191,7 +220,7 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(picture.frame.width, before, accuracy: 2)
         pull(0.5, 200); left("sideways")
         keep("corner")
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
         sleep(2)
         button("关闭小窗").tap()
         app.terminate()
@@ -204,7 +233,7 @@ final class WatchTests: XCTestCase {
 
     /// The comment settings come and go, by the button and by pulling, upright and sideways.
     func testDanmakuSettings() {
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
         launch("-open", room, "-hold", "YES")
         let done = button("完成"), title = app.staticTexts["弹幕设置"].firstMatch, picture = app.buttons["画面"].firstMatch
         XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
@@ -213,7 +242,7 @@ final class WatchTests: XCTestCase {
         func shown() -> Bool { done.exists && app.frame.contains(CGPoint(x: done.frame.midX, y: done.frame.midY)) }
         func turns(_ wanted: Bool) -> Bool { for _ in 0..<16 { if shown() == wanted { return true }; usleep(250_000) }; return false }
         for place in ["upright", "sideways"] {
-            if place == "sideways" { XCUIDevice.shared.orientation = .landscapeLeft; sleep(3) }
+            if place == "sideways" { lay(.landscapeLeft); sleep(3) }
             for round in 0..<2 {
                 press("弹幕设置")
                 XCTAssertTrue(turns(true))
@@ -246,7 +275,7 @@ final class WatchTests: XCTestCase {
 
     /// Captions are turned on in the player, keep clear of the controls and go away again.
     func testCaptions() {
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
         launch("-open", room, "-caption", "他说这一局一定要赢，不然今天就不下播了|He said they have to win this one or he is not ending the stream")
         XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
         func turn() {
@@ -273,7 +302,7 @@ final class WatchTests: XCTestCase {
     /// Held sideways, a large screen is full screen already, so only the chat button is left.
     func testSidewaysNeedsNoFullScreen() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .phone)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        lay(.landscapeLeft)
         launch("-open", room)
         let picture = app.buttons["画面"].firstMatch
         XCTAssertTrue(picture.waitForExistence(timeout: 10))
@@ -326,13 +355,28 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(picture.frame, before)
         XCTAssertLessThanOrEqual(field.frame.maxY, keys.frame.minY + 1)
         keep("typing")
+        picture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        XCTAssertTrue(keys.waitForNonExistence(timeout: 4), "a touch on the picture puts the keyboard away")
+        lay(.landscapeLeft)
+        defer { lay(.portrait) }
+        sleep(3)
+        press("写弹幕")
+        XCTAssertTrue(keys.waitForExistence(timeout: 5))
+        sleep(1)
+        let wide = app.textFields["发弹幕"].firstMatch
+        XCTAssertLessThanOrEqual(wide.frame.maxY, keys.frame.minY + 1)
+        XCTAssertGreaterThan(picture.frame.maxY, keys.frame.minY + 40, "the picture was squeezed by the keyboard")
+        wide.typeText("hi")
+        keep("typing sideways")
     }
 
     /// Two side by side on a narrow screen and three on a wide one, all of one size, however many are live.
     func testCardsShareTheRow() {
-        defer { XCUIDevice.shared.orientation = .portrait }
+        defer { lay(.portrait) }
+        // Up to where the cards may go: a folding phone keeps the clock and the tabs beside them.
+        var room: CGFloat = 0, across = 0
         for (turn, few) in [(UIDeviceOrientation.portrait, 0), (.portrait, 2), (.landscapeLeft, 0)] {
-            XCUIDevice.shared.orientation = turn
+            lay(turn)
             launch("-few", "\(few)")
             let cards = app.buttons.matching(identifier: "card")
             XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 25))
@@ -340,11 +384,14 @@ final class WatchTests: XCTestCase {
             keep("live \(few) \(turn.isPortrait ? "upright" : "sideways")")
             let live = cards.allElementsBoundByIndex.filter { $0.label.contains("，直播中") }.map(\.frame)
             let rows = Dictionary(grouping: live) { Int($0.minY.rounded()) }.sorted { $0.key < $1.key }.map { $0.value.count }
-            let across = app.frame.width < 600 ? 2 : 3
+            // What the clock and the tabs of a folding phone leave free counts.
+            if few == 0 { across = (live.map(\.maxX).max() ?? 0) - (live.map(\.minX).min() ?? 0) + 32 < 600 ? 2 : 3 }
             for row in rows.dropLast() { XCTAssertEqual(row, across) }
             // On its side a phone keeps its edges free.
             if let first = live.first, turn.isPortrait {
-                XCTAssertEqual(first.width, app.frame.width / CGFloat(across), accuracy: app.frame.width * 0.08)
+                if few == 0 { room = (live.map(\.maxX).max() ?? 0) + first.minX }
+                XCTAssertGreaterThan(room, app.frame.width * 0.75)
+                XCTAssertEqual(first.width, room / CGFloat(across), accuracy: room * 0.08)
                 // A favourite has its shadow besides.
                 for one in live { XCTAssertEqual(one.width, first.width, accuracy: 8); XCTAssertEqual(one.height, first.height, accuracy: 8) }
             }
@@ -386,6 +433,37 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(mini.waitForExistence(timeout: 4) && picture.waitForNonExistence(timeout: 4))
         sleep(1)
         keep("corner again")
+        button("关闭小窗").tap()
+        XCTAssertTrue(mini.waitForNonExistence(timeout: 3))
+    }
+
+    /// The button at the top right: the room goes on in the corner, over the pages, upright and sideways.
+    func testShrinks() {
+        launch("-hold", "YES")
+        let picture = app.buttons["画面"].firstMatch, mini = app.buttons["mini"].firstMatch
+        let card = app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS '，直播中'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 25))
+        sleep(4)
+        card.tap()
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
+        XCTAssertFalse(button("画中画").exists)
+        keep("button")
+        press("缩成小窗")
+        XCTAssertTrue(mini.waitForExistence(timeout: 4) && picture.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(button("暂停播放").waitForExistence(timeout: 5), "not playing in the corner")
+        XCTAssertTrue(card.isHittable || app.buttons.matching(identifier: "card").count > 0, "not over the pages")
+        sleep(1)
+        keep("corner")
+        mini.tap()
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 10))
+        lay(.landscapeLeft)
+        sleep(3)
+        press("缩成小窗")
+        XCTAssertTrue(mini.waitForExistence(timeout: 5) && picture.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(button("暂停播放").waitForExistence(timeout: 5), "not playing in the corner")
+        lay(.portrait)
+        sleep(2)
+        keep("corner after sideways")
         button("关闭小窗").tap()
         XCTAssertTrue(mini.waitForNonExistence(timeout: 3))
     }
@@ -506,6 +584,15 @@ final class WatchTests: XCTestCase {
         app.buttons["关注"].firstMatch.tap()
         sleep(2)
         keep("dark follows")
+        app.buttons["推荐"].firstMatch.tap()
+        let all = app.buttons["搜索和全部"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 20))
+        all.tap()
+        sleep(4)
+        keep("dark matches")
+        app.buttons["体育"].firstMatch.tap()
+        sleep(5)
+        keep("dark sports")
         app.buttons["设置"].firstMatch.tap()
         choose("浅色")
         keep("light settings")
@@ -646,7 +733,7 @@ final class WatchTests: XCTestCase {
             return value
         }
         for place in ["upright", "sideways"] {
-            if place == "sideways" { XCUIDevice.shared.orientation = .landscapeLeft; sleep(3) }
+            if place == "sideways" { lay(.landscapeLeft); sleep(3) }
             _ = slide(0.2, 90, "音量")
             _ = slide(0.2, -60, "音量")
             let dark = slide(0.8, 90, "亮度"), bright = slide(0.8, -60, "亮度")
@@ -658,7 +745,7 @@ final class WatchTests: XCTestCase {
             sleep(2)
             XCTAssertTrue(picture.exists, "closed by a pull at \(side)")
         }
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
         sleep(2)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .fast, thenHoldForDuration: 0)
         sleep(2)
@@ -790,7 +877,7 @@ final class WatchTests: XCTestCase {
         launch("-tab", "3")
         XCTAssertTrue(app.buttons["match"].firstMatch.waitForExistence(timeout: 20))
         for (name, way) in [("upright", UIDeviceOrientation.portrait), ("sideways", .landscapeLeft)] {
-            XCUIDevice.shared.orientation = way
+            lay(way)
             sleep(3)
             keep("strip \(name)")
         }
@@ -801,7 +888,7 @@ final class WatchTests: XCTestCase {
         app.buttons["已结束"].firstMatch.tap()
         sleep(3)
         keep("over sideways")
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
     }
 
     /// The leagues beside the esports: the page, one league, a search by the Chinese name, and a match's own page.
@@ -835,10 +922,10 @@ final class WatchTests: XCTestCase {
         one.tap()
         sleep(6)
         keep("page")
-        XCUIDevice.shared.orientation = .landscapeLeft
+        lay(.landscapeLeft)
         sleep(3)
         keep("page sideways")
-        XCUIDevice.shared.orientation = .portrait
+        lay(.portrait)
     }
 
     /// What somebody sees who has just installed the app: no list, no SimHei, something to begin with.
@@ -960,6 +1047,147 @@ final class WatchTests: XCTestCase {
         clear.tap()
         app.buttons["清除"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["还没有观看记录"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// Badges, paid words and gifts in every platform's own style, all made up.
+    func testTributes() {
+        app.launchArguments = ["-mute", "YES", "-scratch", "YES", "-gallery", "YES"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["醒目留言"].firstMatch.waitForExistence(timeout: 20))
+        sleep(6)
+        for page in 1...4 { keep("gallery\(page)"); app.swipeUp(velocity: 700); sleep(2) }
+    }
+
+    /// The same in a room: tokens over the chat, cards over a picture that fills the screen.
+    func testTributesInRoom() {
+        launch("-tributes", "YES", "-open", room)
+        let token = app.buttons["醒目牌"].firstMatch
+        XCTAssertTrue(token.waitForExistence(timeout: 40))
+        sleep(4)
+        keep("upright")
+        token.tap()
+        sleep(1)
+        keep("opened")
+        lay(.landscapeLeft)
+        sleep(3)
+        // An earlier test may have put the chat away already.
+        if !button("收起聊天").exists, !button("显示聊天").exists { touchPicture(); sleep(1) }
+        if !button("显示聊天").exists { press("收起聊天") }
+        for step in 1...3 { sleep(5); keep("wide\(step)") }
+        XCTAssertTrue(app.descendants(matching: .any)["醒目留言"].firstMatch.waitForExistence(timeout: 15))
+        lay(.portrait)
+    }
+
+    /// Touching a flying comment stops it and offers what can be done with it; so does a long press in the chat.
+    func testDanmakuMenu() {
+        launch("-open", room, "-hold", "YES", "-sample", "Hello from the radar|How is everyone doing tonight|What a play that was")
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
+        sleep(6)
+        let menu = app.descendants(matching: .any)["弹幕菜单"].firstMatch
+        func touch() {
+            let picture = app.buttons["画面"].firstMatch
+            for step in 0..<40 where !menu.exists { picture.coordinate(withNormalizedOffset: CGVector(dx: 0.35 + 0.1 * Double(step % 4), dy: [0.14, 0.3, 0.42][step % 3])).tap() }
+            if !menu.exists { keep("no comment") }
+            XCTAssertTrue(menu.exists, "no comment could be touched")
+        }
+        touch()
+        sleep(1)
+        keep("upright")
+        button("复制").tap()
+        XCTAssertTrue(app.staticTexts["已复制"].waitForExistence(timeout: 3))
+        XCTAssertFalse(menu.exists)
+        lay(.landscapeLeft)
+        sleep(4)
+        touch()
+        sleep(1)
+        keep("sideways")
+        button("TA 的发言").tap()
+        XCTAssertTrue(button("完成").waitForExistence(timeout: 5))
+        sleep(1)
+        keep("person")
+        // The settings beside the screen have a button of this name as well.
+        app.buttons.matching(NSPredicate(format: "label == '完成'")).allElementsBoundByIndex.first { app.frame.contains($0.frame) }?.tap()
+        sleep(1)
+        touch()
+        button("屏蔽此人").tap()
+        XCTAssertTrue(button("撤销").waitForExistence(timeout: 3))
+        keep("blocked")
+        button("撤销").tap()
+        sleep(1)
+        touch()
+        button("屏蔽词").tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 4))
+        keep("word")
+        app.alerts.buttons["取消"].tap()
+        lay(.portrait)
+    }
+
+    /// Several rooms at once: picked from the wall, each with its own sound, in both layouts, down to one again.
+    func testTogether() {
+        launch("-hold", "YES")
+        press("同屏观看")
+        let rows = app.buttons.matching(identifier: "join")
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 30))
+        let many = min(4, rows.count)
+        for index in 0..<many { rows.element(boundBy: index).tap() }
+        keep("picking")
+        button("开始").tap()
+        let tiles = app.buttons.matching(identifier: "tile"), sounds = app.buttons.matching(identifier: "sound")
+        XCTAssertTrue(tiles.element(boundBy: many - 1).waitForExistence(timeout: 8))
+        func loud() -> Int { app.buttons.matching(NSPredicate(format: "identifier == 'sound' AND label BEGINSWITH '关闭'")).count }
+        XCTAssertEqual(loud(), 1)
+        if button("显示聊天").exists { press("显示聊天") }
+        sleep(12)
+        keep("main")
+        let second = tiles.matching(NSPredicate(format: "label == %@", tiles.element(boundBy: 1).label)).firstMatch
+        XCTAssertFalse(second.isSelected)
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        sleep(2)
+        keep("picked")
+        XCTAssertTrue(second.isSelected)
+        XCTAssertEqual(loud(), 1, "the sound comes along")
+        sounds.matching(NSPredicate(format: "label BEGINSWITH '打开'")).firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(loud(), 2, "two can be heard at once")
+        keep("second")
+        press("平分画面")
+        sleep(2)
+        keep("even")
+        lay(.landscapeLeft)
+        sleep(4)
+        keep("even sideways")
+        press("一大几小")
+        sleep(2)
+        keep("main sideways")
+        press("收起聊天")
+        sleep(2)
+        keep("no chat")
+        press("显示聊天")
+        lay(.portrait)
+        sleep(3)
+        keep("upright again")
+        press("返回")
+        XCTAssertTrue(app.descendants(matching: .any)["mini"].firstMatch.waitForExistence(timeout: 6), "the one that was picked goes on in the corner")
+        sleep(2)
+        keep("corner")
+        app.buttons["关闭小窗"].firstMatch.tap()
+    }
+
+    /// Comments in another language fly translated, and the chat shows both. The translations are pretended.
+    func testTalk() {
+        launch("-open", room, "-hold", "YES", "-fakeTalk", "YES", "-talk", "YES", "-sample", "Hello from the radar|How is everyone doing tonight|What a play that was")
+        let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '这是译文'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 25))
+        sleep(3)
+        keep("upright")
+        // Brought back by a touch and then let settle: it cannot be pressed while it is still coming in.
+        if !button("弹幕设置").exists { touchPicture(); sleep(1) }
+        press("弹幕设置")
+        let option = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '自动翻译成'")).firstMatch
+        func seen() -> Bool { option.exists && option.frame.minY > 0 && option.frame.maxY < app.frame.maxY - 60 }
+        for _ in 0..<8 where !seen() { app.swipeUp(velocity: .slow) }
+        keep("settings")
+        XCTAssertTrue(seen())
     }
 
     /// A little watching is written down, and shows up in the statistics under its room.

@@ -165,11 +165,33 @@ enum Icon: String {
     case close = "xmark"
     case check = "checkmark"
     case down = "arrow.down"
+    case write = "square.and.pencil"
+    case together = "rectangle.split.2x2"
+    case even = "square.grid.2x2"
+    case sound = "speaker.wave.2.fill"
+    case silent = "speaker.slash.fill"
+    case more = "ellipsis"
 
     var image: Image { Image(systemName: rawValue) }
 }
 
 /// A platform's own app icon.
+/// The middle of a platform's logo, without its tile. `flipped` is for standing on the ink colour,
+/// `edged` for lying on a picture: a thin rim is drawn into the image. `night` is for a card that is dark at any time of day.
+struct PlatformMark: View {
+    @Environment(\.colorScheme) private var scheme
+    let platform: Platform
+    let height: CGFloat
+    var flipped = false, edged = false, night = false
+    /// How many times wider than high it may get.
+    var widest = 1.9
+    var body: some View {
+        Image((edged ? "Edged-" : "Mark-") + platform.rawValue).resizable().scaledToFit().frame(maxWidth: height * widest).frame(height: height)
+            .environment(\.colorScheme, night ? .dark : flipped ? (scheme == .dark ? .light : .dark) : scheme)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PlatformLogo: View {
     let platform: Platform?
     let size: CGFloat

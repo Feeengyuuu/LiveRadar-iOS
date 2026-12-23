@@ -141,7 +141,7 @@ struct LevelDrag: UIGestureRecognizerRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer, let window = pan.view?.window else { return false }
-            let speed = pan.velocity(in: nil), y = pan.location(in: nil).y - pan.translation(in: nil).y
+            let speed = pan.velocity(in: pan.view?.window), y = pan.location(in: pan.view?.window).y - pan.translation(in: pan.view?.window).y
             // The very top and bottom belong to the system.
             return abs(speed.y) > abs(speed.x) * 1.3 && y > 26 && y < window.bounds.height - 26
         }
