@@ -735,7 +735,13 @@ final class WatchTests: XCTestCase {
         let field = app.textFields["直播间链接或房间号"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH '平台'")).firstMatch.tap()
-        app.buttons["央视网"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["平台"].waitForExistence(timeout: 5))
+        sleep(1)
+        keep("platforms")
+        // The sheet of an iPad is shorter than the list.
+        let television = app.buttons["央视网"].firstMatch
+        for _ in 0..<3 where !(television.exists && television.isHittable) { app.swipeUp() }
+        television.tap()
         XCTAssertTrue(app.buttons["CCTV-5 体育"].firstMatch.waitForExistence(timeout: 5))
         keep("channels")
         app.buttons["CCTV-13 新闻"].firstMatch.tap()

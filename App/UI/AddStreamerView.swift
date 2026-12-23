@@ -24,7 +24,15 @@ struct AddStreamerView: View {
             Form {
                 Section {
                     TextField("直播间链接或房间号", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search).onSubmit(look)
-                    if RoomLink.parse(text) == nil { Picker("平台", selection: $platform) { ForEach(Platform.allCases.filter(\.hasRooms)) { Text($0.name).tag($0) } } }
+                    if RoomLink.parse(text) == nil {
+                        // A page of its own: a menu would ignore the size and the round corners of the logos.
+                        Picker("平台", selection: $platform) {
+                            ForEach(Platform.allCases.filter(\.hasRooms)) { platform in
+                                HStack(spacing: 10) { PlatformLogo(platform, size: 26); Text(platform.name).foregroundStyle(theme.text) }.tag(platform)
+                            }
+                        }
+                        .pickerStyle(.navigationLink).accessibilityIdentifier("platform")
+                    }
                 } footer: { Text("可以粘贴这些平台的直播间链接：\(Platform.allCases.filter(\.hasRooms).map(\.name).joined(separator: "、"))。") }
                 if !platform.channels.isEmpty, text.isEmpty {
                     Section("频道") { ForEach(platform.channels, id: \.id) { channel in Button(channel.name) { text = channel.id; look() }.foregroundStyle(theme.text) } }
