@@ -1,0 +1,191 @@
+import Foundation
+
+public struct Twitch: LivePlatform {
+    public static let shared = Twitch()
+    public let platform = Platform.twitch
+    /// The public id that twitch.tv's own pages use for signed-out visitors.
+    private static let client = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+
+    static func login(_ id: String) throws -> String {
+        let name = id.lowercased()
+        guard (1...25).contains(name.count), name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { throw LiveError.notFound }
+        return name
+    }
+
+    func ask(_ query: String, signedIn: Bool = false) async throws -> JSON {
+        let body = try JSONSerialization.data(withJSONObject: ["query": query])
+        var headers = ["Client-ID": Self.client, "Content-Type": "application/json"]
+        if signedIn, let token = Accounts.current(.twitch)?.cookies["auth-token"] { headers["Authorization"] = "OAuth \(token)" }
+        let answer = try await HTTP.json("https://gql.twitch.tv/gql", headers: headers, body: body)
+        guard answer["data"].exists else { throw LiveError.refused(answer["errors"][0]["message"].string) }
+        return answer["data"]
+    }
+
+    public func statuses(_ ids: [String]) async -> [String: Result<RoomStatus, any Error>] {
+        var all = [String: Result<RoomStatus, any Error>]()
+        let valid = ids.filter { (try? Self.login($0)) != nil }
+        for id in ids where !valid.contains(id) { all[id] = .failure(LiveError.notFound) }
+        for start in stride(from: 0, to: valid.count, by: 30) {
+            let part = Array(valid[start..<min(start + 30, valid.count)])
+            let fields = "id login displayName profileImageURL(width:300) stream{title viewersCount createdAt previewImageURL(width:640,height:360) game{id displayName}} lastBroadcast{game{id displayName}} broadcastSettings{title language}"
+            let query = "{" + part.enumerated().map { "u\($0.offset):user(login:\"\($0.element.lowercased())\"){\(fields)}" }.joined(separator: " ") + "}"
+            do {
+                let data = try await ask(query)
+                for (index, id) in part.enumerated() {
+                    let user = data["u\(index)"]
+                    all[id] = user.exists ? .success(Self.status(id, user)) : .failure(LiveError.notFound)
+                }
+            } catch { for id in part { all[id] = .failure(error) } }
+        }
+        return all
+    }
+
+    static func status(_ id: String, _ user: JSON) -> RoomStatus {
+        let stream = user["stream"], game = stream["game"].exists ? stream["game"] : user["lastBroadcast"]["game"]
+        // The preview address never changes, so mark it by the minute to get a new picture.
+        let minute = Int(Date.now.timeIntervalSince1970 / 60)
+        return RoomStatus(key: RoomKey(.twitch, id), state: stream.exists ? .live : .offline,
+                          name: user["displayName"].string, title: stream.exists ? stream["title"].string : user["broadcastSettings"]["title"].string,
+                          category: stream["game"]["displayName"].string, avatar: user["profileImageURL"].url,
+                          cover: stream["previewImageURL"].url.map { $0.appending(queryItems: [URLQueryItem(name: "t", value: String(minute))]) },
+                          heat: stream["viewersCount"].int, startedAt: isoDate(stream["createdAt"].string), language: user["broadcastSettings"]["language"].string,
+                          area: Area(id: game["id"].string, name: game["displayName"].string))
+    }
+
+    public func browse(_ area: Area, languages: [String]) async throws -> [RoomStatus] {
+        guard area.id.allSatisfy(\.isNumber) else { return [] }
+        // The words go into the query as they are, so only letters may.
+        let spoken = languages.filter { $0.count == 2 && $0.allSatisfy { $0.isASCII && $0.isLetter } }.map { $0.uppercased() }.joined(separator: ",")
+        let fields = "title viewersCount createdAt previewImageURL(width:640,height:360) game{id displayName} broadcaster{login displayName profileImageURL(width:300) broadcastSettings{language}}"
+        let data = try await ask("{game(id:\"\(area.id)\"){streams(first:30,options:{sort:VIEWER_COUNT\(spoken.isEmpty ? "" : ",broadcasterLanguages:[\(spoken)]")}){edges{node{\(fields)}}}}}")
+        return data["game"]["streams"]["edges"].list.compactMap { Self.listed($0["node"]) }
+    }
+
+    static func listed(_ stream: JSON) -> RoomStatus? {
+        let user = stream["broadcaster"], login = user["login"].string
+        guard !login.isEmpty else { return nil }
+        let minute = Int(Date.now.timeIntervalSince1970 / 60)
+        return RoomStatus(key: RoomKey(.twitch, login), state: .live, name: user["displayName"].string, title: stream["title"].string, category: stream["game"]["displayName"].string,
+                          avatar: user["profileImageURL"].url, cover: stream["previewImageURL"].url.map { $0.appending(queryItems: [URLQueryItem(name: "t", value: String(minute))]) },
+                          heat: stream["viewersCount"].int, startedAt: isoDate(stream["createdAt"].string), language: user["broadcastSettings"]["language"].string,
+                          area: Area(id: stream["game"]["id"].string, name: stream["game"]["displayName"].string))
+    }
+
+    public func playback(_ id: String, prefer: String?, maxRank: Int) async throws -> Playback {
+        let login = try Self.login(id)
+        let data = try await Accounts.orVisitor(.twitch) { try await ask("{streamPlaybackAccessToken(channelName:\"\(login)\",params:{platform:\"web\",playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}", signedIn: true) }
+        let token = data["streamPlaybackAccessToken"]
+        guard !token["value"].string.isEmpty else { throw LiveError.notFound }
+        let address = "https://usher.ttvnw.net/api/channel/hls/\(login).m3u8?" + HTTP.form([
+            ("sig", token["signature"].string), ("token", token["value"].string), ("allow_source", "true"), ("allow_audio_only", "true"),
+            ("fast_bread", "true"), ("p", String(Int.random(in: 1_000_000...9_999_999)))])
+        do { return try HLSMaster.playback(try await HTTP.text(address), master: address, prefer: prefer, maxRank: maxRank) } catch LiveError.notFound { throw LiveError.offline }
+    }
+
+    public func chat(_ id: String) -> AsyncStream<ChatEvent> {
+        SocketChat.stream {
+            let login = try Self.login(id)
+            let user = try await ask("{user(login:\"\(login)\"){id}}")["user"]["id"].string
+            let shelf = user.isEmpty ? EmoteShelf() : await EmoteShelf.open { await EmoteBook.shared.book(platform: .twitch, userID: user) }
+            return SocketPlan(
+                url: URL(string: "wss://irc-ws.chat.twitch.tv:443")!,
+                hello: [.text("CAP REQ :twitch.tv/tags twitch.tv/commands"), .text("NICK justinfan\(Int.random(in: 10_000...99_999))"), .text("JOIN #\(login)")],
+                heartbeat: .text("PING :radar"), every: 60, silence: 150, read: { Self.read($0.string, book: shelf.book) })
+        }
+    }
+
+    static func read(_ text: String, book: [String: URL]) -> Decoded {
+        var out = Decoded()
+        for line in text.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("PING") { out.replies.append(.text("PONG" + line.dropFirst(4))); continue }
+            var rest = line[...], tags = [String: String]()
+            if rest.first == "@", let space = rest.firstIndex(of: " ") {
+                for tag in rest[rest.index(after: rest.startIndex)..<space].split(separator: ";") {
+                    let pair = tag.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    if pair.count == 2 { tags[String(pair[0])] = String(pair[1]) }
+                }
+                rest = rest[rest.index(after: space)...]
+            }
+            var nick = ""
+            if rest.first == ":", let space = rest.firstIndex(of: " ") {
+                nick = String(rest.dropFirst().prefix { $0 != "!" && $0 != " " })
+                rest = rest[rest.index(after: space)...]
+            }
+            let command = rest.prefix { $0 != " " }
+            let body = rest.range(of: " :").map { String(rest[$0.upperBound...]) } ?? ""
+            switch command {
+            case "366": out.events.append(.connected)
+            case "PRIVMSG", "USERNOTICE":
+                var said = body
+                if said.hasPrefix("\u{1}ACTION ") { said = String(said.dropFirst(8).prefix { $0 != "\u{1}" }) }
+                var parts = EmoteText.words(EmoteText.twitch(said, tag: tags["emotes"] ?? ""), book: book)
+                let name = tags["display-name"].flatMap { $0.isEmpty ? nil : $0 } ?? nick
+                var kind = ChatMessage.Kind.chat
+                if command == "USERNOTICE" {
+                    let notice = unescape(tags["system-msg"] ?? "")
+                    guard !notice.isEmpty || !parts.isEmpty else { continue }
+                    kind = .notice
+                    parts = [.text(notice + (parts.isEmpty || notice.isEmpty ? "" : " "))] + parts
+                } else if let bits = tags["bits"], let count = Int(bits) { kind = .highlight(price: "\(count) Bits", seconds: 20) }
+                guard !parts.isEmpty else { continue }
+                let months = (tags["badge-info"] ?? "").firstMatch(#"subscriber/([0-9]+)"#)
+                let mod = (tags["badges"] ?? "").contains("moderator/")
+                out.events.append(.message(ChatMessage(
+                    id: tags["id"] ?? UUID().uuidString, kind: kind, user: name, parts: parts,
+                    userColor: Bilibili.hex(tags["color"] ?? ""), badge: mod ? "管理" : months.map { "订阅 \($0)" })))
+            case "CLEARMSG": if let id = tags["target-msg-id"] { out.events.append(.remove(id: id)) }
+            default: break
+            }
+        }
+        return out
+    }
+
+    static func unescape(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\s", with: " ").replacingOccurrences(of: "\\:", with: ";").replacingOccurrences(of: "\\\\", with: "\\")
+    }
+}
+
+func isoDate(_ text: String) -> Date? {
+    guard !text.isEmpty else { return nil }
+    let format = ISO8601DateFormatter()
+    if let date = format.date(from: text) { return date }
+    format.formatOptions.insert(.withFractionalSeconds)
+    return format.date(from: text)
+}
+
+/// Reads the list of variants in a master playlist.
+enum HLSMaster {
+    static func playback(_ text: String, master: String, prefer: String?, maxRank: Int) throws -> Playback {
+        guard text.hasPrefix("#EXTM3U"), let root = URL(string: master) else { throw LiveError.unreadable("播放列表") }
+        let auto = Quality(id: "auto", name: "自动", rank: 0)
+        var names = [String: String](), urls = ["auto": root], qualities = [Quality](), pending: String?
+        for line in text.split(whereSeparator: \.isNewline).map(String.init) {
+            if line.hasPrefix("#EXT-X-MEDIA:"), let group = line.firstMatch(#"GROUP-ID="([^"]*)""#), let name = line.firstMatch(#"NAME="([^"]*)""#) {
+                names[group] = name
+            } else if line.hasPrefix("#EXT-X-STREAM-INF:") { pending = line } else if !line.hasPrefix("#"), let info = pending {
+                pending = nil
+                guard let url = URL(string: line, relativeTo: root)?.absoluteURL else { continue }
+                let height = Int(info.firstMatch(#"RESOLUTION=[0-9]+x([0-9]+)"#) ?? "") ?? 0
+                let fps = Double(info.firstMatch(#"FRAME-RATE=([0-9.]+)"#) ?? "") ?? 0
+                let group = info.firstMatch(#"VIDEO="([^"]*)""#) ?? ""
+                let first = qualities.isEmpty
+                let label = height == 0 ? "仅音频" : "\(height)p\(fps > 40 ? String(Int(fps.rounded())) : "")"
+                let source = group == "chunked" || names[group]?.contains("source") == true || (group.isEmpty && first)
+                let id = group.isEmpty ? label : group
+                guard urls[id] == nil else { continue }
+                urls[id] = url
+                qualities.append(Quality(id: id, name: source ? "原画 \(label)" : label,
+                                         rank: height == 0 ? -1 : source ? QualityRank.source : min(QualityRank.fullHD, QualityRank.of(height: height))))
+            }
+        }
+        qualities.append(auto)
+        let playable = qualities.filter { $0.rank > 0 }
+        let wanted = prefer.flatMap { id in qualities.first { $0.id == id } } ?? QualityRank.pick(playable, prefer: nil, maxRank: maxRank) ?? auto
+        let sound = qualities.filter { $0.id != "auto" }.min { $0.rank < $1.rank }.flatMap { urls[$0.id] }
+        var sources = [StreamSource(kind: .hls, url: urls[wanted.id] ?? root, line: "低延迟线路", early: true, sound: sound)]
+        // The same picture without the shortcut, for when it does not hold.
+        sources.append(StreamSource(kind: .hls, url: urls[wanted.id] ?? root, line: "标准线路", sound: sound))
+        if wanted.id != "auto" { sources.append(StreamSource(kind: .hls, url: root, line: "自动画质", sound: sound)) }
+        return Playback(qualities: qualities, current: wanted, sources: sources)
+    }
+}

@@ -1,0 +1,18 @@
+.DS_Store
+.build/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.work/
+*.ipa
+*.mobileprovision
+# Licensed with Windows, for this phone only. Without it the app uses the system font.
+App/Resources/simhei.ttf
+
+# Personal: the owner's own list (the app starts with an empty one without it), the tools
+# that talk to the owner's Mac and phone, and the material for sharing.
+App/Resources/Streamers.json
+/*.sh
+/shots.py
+Support/Share/

@@ -1,0 +1,1014 @@
+import XCTest
+
+/// Walks through the app with real rooms, muted. The app is closed after every test.
+final class WatchTests: XCTestCase {
+    private var app: XCUIApplication!
+    /// Someone who is live now, on a platform with a system player. ROOM and NAME choose another, as in `TEST_RUNNER_ROOM="twitch|jinnytty" TEST_RUNNER_NAME=Jinnytty ./check.sh ...`
+    private let room = ProcessInfo.processInfo.environment["ROOM"] ?? "twitch|xqc", star = ProcessInfo.processInfo.environment["NAME"] ?? "xQc"
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+    }
+    override func tearDown() { app.terminate() }
+
+    private func launch(_ arguments: String...) {
+        app.launchArguments = ["-mute", "YES", "-scratch", "YES"] + arguments
+        app.launch()
+    }
+    private func button(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+
+    private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    /// Beside the middle, where the pause button is.
+    private func touchPicture() { app.buttons["画面"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.4)).tap() }
+
+    /// The controls hide by themselves, so they are brought back when needed.
+    private func press(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+        let target = button(name)
+        for _ in 0..<4 where !(target.exists && target.isHittable) {
+            touchPicture()
+            _ = target.waitForExistence(timeout: 1.5)
+        }
+        XCTAssertTrue(target.exists, "no \(name)", file: file, line: line)
+        target.tap()
+    }
+
+    func testControls() {
+        launch("-open", room)
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
+        press("暂停")
+        XCTAssertTrue(button("播放").waitForExistence(timeout: 3))
+        press("播放")
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 12))
+        press("关闭弹幕")
+        XCTAssertTrue(button("打开弹幕").waitForExistence(timeout: 3))
+        press("打开弹幕")
+        press("全屏")
+        XCTAssertTrue(app.buttons["退出全屏"].waitForExistence(timeout: 5) || { touchPicture(); return button("退出全屏").waitForExistence(timeout: 3) }())
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(app.buttons["画面"].firstMatch.frame.height, window.height * 0.8)
+        if UIDevice.current.userInterfaceIdiom == .phone { XCTAssertGreaterThan(window.width, window.height) }
+        press("退出全屏")
+        press("返回")
+        XCTAssertTrue(app.navigationBars["直播"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["画面"].exists)
+    }
+
+    /// Showing and hiding the controls must leave the picture exactly where it was.
+    func testPictureStaysPut() {
+        // Held sideways a large screen has no full-screen button, and the test before may have left it so.
+        XCUIDevice.shared.orientation = .portrait
+        launch("-open", room)
+        let picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        func check(_ place: String) {
+            press("关闭弹幕")
+            press("打开弹幕")
+            let shown = picture.frame
+            sleep(1)
+            keep(place)
+            // They may have gone by themselves by now.
+            if button("返回").exists { touchPicture() }
+            sleep(1)
+            keep(place + " hidden")
+            let hidden = picture.frame
+            print("FRAME \(place) shown \(shown) hidden \(hidden) window \(app.windows.firstMatch.frame)")
+            XCTAssertEqual(shown, hidden, place)
+        }
+        continueAfterFailure = true
+        check("upright")
+        press("全屏")
+        sleep(2)
+        check("full")
+        press("退出全屏")
+        sleep(2)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(2)
+        check("turned")
+    }
+
+    /// The comic page: a live card opens the player and comes back, and someone can be taken out from its menu.
+    /// A star takes a card to the front of its part, and nobody without one ever stands before a favourite.
+    func testFavourites() {
+        launch()
+        let cards = app.buttons.matching(identifier: "card"), first = cards.firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 25))
+        sleep(5)
+        func ordered() -> Bool {
+            let live = cards.allElementsBoundByIndex.map(\.label).filter { $0.contains("，直播中") }.map { $0.contains("，最爱，") }
+            return zip(live, live.dropFirst()).allSatisfy { $0 || !$1 }
+        }
+        XCTAssertTrue(ordered())
+        // Starts from the second card without a star, so that it has somewhere to go.
+        let plain = cards.matching(NSPredicate(format: "label CONTAINS '，直播中，' AND NOT label CONTAINS '，最爱，'"))
+        XCTAssertGreaterThan(plain.count, 1)
+        let card = plain.element(boundBy: 1), name = String(card.label.prefix { $0 != "，" }) + "，" + card.label.split(separator: "，")[1]
+        // Just far enough to have its top in the middle of the screen.
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), far = card.frame.minY - app.frame.midY
+        if far > 0 { middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: -min(far, app.frame.height * 0.4))), withVelocity: .slow, thenHoldForDuration: 0.4) }
+        card.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0)).withOffset(CGVector(dx: -25, dy: 25)).tap()
+        sleep(2)
+        app.swipeDown()
+        app.swipeDown()
+        sleep(1)
+        let chosen = cards.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(chosen.waitForExistence(timeout: 5))
+        XCTAssertTrue(chosen.label.contains("，最爱"), chosen.label)
+        XCTAssertTrue(ordered())
+        keep("favourites")
+        chosen.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == '移出最爱' AND identifier != 'star'")).firstMatch.waitForExistence(timeout: 4))
+        app.buttons.matching(NSPredicate(format: "label == '移出最爱' AND identifier != 'star'")).firstMatch.tap()
+        sleep(2)
+        XCTAssertTrue(ordered())
+    }
+
+    /// On its side a swipe to the left brings the chat, one to the right sends it off, and neither leaves the player.
+    func testSwipesForChat() {
+        launch("-open", room)
+        let picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        func swipe(_ from: CGFloat, _ by: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.42))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: by, dy: 6)), withVelocity: .default, thenHoldForDuration: 0.05)
+            sleep(2)
+        }
+        let whole = app.frame.width
+        // The last test may have left the chat open.
+        if picture.frame.width < whole * 0.85 { swipe(0.3, 200) }
+        swipe(0.6, -200)
+        XCTAssertLessThan(picture.frame.width, whole * 0.85, "the chat did not come")
+        keep("chat in")
+        swipe(0.3, 200)
+        XCTAssertTrue(picture.exists, "the player left")
+        XCTAssertGreaterThan(picture.frame.width, whole * 0.85, "the chat stayed")
+        keep("chat out")
+        // Starting on the chat works as well.
+        swipe(0.6, -200)
+        swipe(0.8, 150)
+        XCTAssertGreaterThan(picture.frame.width, whole * 0.85, "the chat stayed when swiped itself")
+        XCTAssertTrue(picture.exists)
+        swipe(0.6, -200)
+    }
+
+    /// From the left edge to the right leaves the player, wherever it starts. A short or withdrawn pull does not.
+    func testEdgeLeaves() {
+        XCUIDevice.shared.orientation = .portrait
+        launch("-open", room)
+        let picture = app.buttons["画面"].firstMatch, mini = app.buttons["mini"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        func pull(_ height: CGFloat, _ by: CGFloat, _ speed: XCUIGestureVelocity = .default, hold: Double = 0.3) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: height)).withOffset(CGVector(dx: 1, dy: 0))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: by, dy: 4)), withVelocity: speed, thenHoldForDuration: hold)
+        }
+        func left(_ name: String) {
+            XCTAssertTrue(picture.waitForNonExistence(timeout: 5), name)
+            XCTAssertTrue(mini.waitForExistence(timeout: 5), name)
+            sleep(1)
+        }
+        func back() { mini.tap(); XCTAssertTrue(picture.waitForExistence(timeout: 6)); sleep(2) }
+        sleep(4)
+        pull(0.2, 45, .slow)
+        sleep(1)
+        XCTAssertTrue(picture.exists, "a short pull closed it")
+        pull(0.2, 170); left("on the picture"); back()
+        pull(0.7, 170); left("on the chat"); back()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        // The chat beside the picture must be as it was.
+        let before = picture.frame.width
+        pull(0.5, 45, .slow)
+        sleep(1)
+        XCTAssertEqual(picture.frame.width, before, accuracy: 2)
+        pull(0.5, 200); left("sideways")
+        keep("corner")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        button("关闭小窗").tap()
+        app.terminate()
+        launch("-open", "youtube|@LofiGirl")
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 25))
+        sleep(5)
+        pull(0.2, 170)
+        XCTAssertTrue(mini.waitForExistence(timeout: 5), "YouTube")
+    }
+
+    /// The comment settings come and go, by the button and by pulling, upright and sideways.
+    func testDanmakuSettings() {
+        XCUIDevice.shared.orientation = .portrait
+        launch("-open", room, "-hold", "YES")
+        let done = button("完成"), title = app.staticTexts["弹幕设置"].firstMatch, picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
+        sleep(4)
+        // What is hidden from VoiceOver is still listed for a test, so the place on the screen decides.
+        func shown() -> Bool { done.exists && app.frame.contains(CGPoint(x: done.frame.midX, y: done.frame.midY)) }
+        func turns(_ wanted: Bool) -> Bool { for _ in 0..<16 { if shown() == wanted { return true }; usleep(250_000) }; return false }
+        for place in ["upright", "sideways"] {
+            if place == "sideways" { XCUIDevice.shared.orientation = .landscapeLeft; sleep(3) }
+            for round in 0..<2 {
+                press("弹幕设置")
+                XCTAssertTrue(turns(true))
+                sleep(2)
+                if round == 0 {
+                    keep("settings " + place)
+                    done.tap()
+                } else {
+                    // A slider keeps its finger, and neither the volume nor the chat beside it answers.
+                    let slider = app.sliders["弹幕速度"].firstMatch, wide = picture.frame.width
+                    slider.adjust(toNormalizedSliderPosition: 0.4)
+                    let before = slider.value as? String
+                    slider.adjust(toNormalizedSliderPosition: 0.75)
+                    XCTAssertTrue(shown(), "the slider closed it")
+                    XCTAssertNotEqual(slider.value as? String, before)
+                    slider.adjust(toNormalizedSliderPosition: 0.4)
+                    // Scrolled away from its beginning, the list comes back first.
+                    let list = app.staticTexts["不透明度"].firstMatch
+                    func pull(_ x: CGFloat, _ y: CGFloat) { let from = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 60)); from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: x, dy: y)), withVelocity: .default, thenHoldForDuration: 0) }
+                    if place == "upright" { list.swipeUp(velocity: .slow); sleep(1); pull(0, 60); sleep(1); XCTAssertTrue(shown(), "scrolling back closed it"); for _ in 0..<2 where shown() { app.sliders["弹幕速度"].firstMatch.exists ? () : app.swipeDown() } }
+                    XCTAssertEqual(picture.frame.width, wide, accuracy: 2)
+                    if shown() { place == "upright" ? pull(0, 260) : pull(230, 0) }
+                }
+                XCTAssertTrue(turns(false), place + " \(round)")
+                XCTAssertTrue(picture.exists)
+                sleep(2)
+            }
+        }
+    }
+
+    /// Captions are turned on in the player, keep clear of the controls and go away again.
+    func testCaptions() {
+        XCUIDevice.shared.orientation = .portrait
+        launch("-open", room, "-caption", "他说这一局一定要赢，不然今天就不下播了|He said they have to win this one or he is not ending the stream")
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
+        func turn() {
+            press("字幕")
+            let item = app.buttons["显示字幕"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 4))
+            keep("caption menu")
+            item.tap()
+        }
+        let caption = app.descendants(matching: .any)["字幕行"].firstMatch
+        if caption.exists { turn(); sleep(1) }
+        XCTAssertFalse(caption.exists)
+        turn()
+        XCTAssertTrue(caption.waitForExistence(timeout: 4))
+        sleep(1)
+        keep("caption")
+        sleep(5)
+        keep("caption alone")
+        turn()
+        sleep(1)
+        XCTAssertFalse(caption.exists)
+    }
+
+    /// Held sideways, a large screen is full screen already, so only the chat button is left.
+    func testSidewaysNeedsNoFullScreen() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .phone)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch("-open", room)
+        let picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        if button("显示聊天").exists { press("显示聊天"); sleep(1) }
+        press("关闭弹幕")
+        press("打开弹幕")
+        XCTAssertFalse(button("全屏").exists || button("退出全屏").exists)
+        keep("sideways")
+        let narrow = picture.frame.width
+        press("收起聊天")
+        sleep(1)
+        XCTAssertGreaterThan(picture.frame.width, narrow + 150)
+        keep("sideways alone")
+        press("显示聊天")
+        press("返回")
+        XCTAssertTrue(app.navigationBars["直播"].waitForExistence(timeout: 5))
+    }
+
+    /// Whoever scrolls up to read keeps their place while new comments arrive.
+    func testReadingKeepsItsPlace() {
+        launch("-open", room)
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
+        sleep(20)
+        let height = app.frame.height
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: .default, thenHoldForDuration: 0.3)
+        XCTAssertTrue(app.buttons["回到最新"].firstMatch.waitForExistence(timeout: 4))
+        sleep(1)
+        let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '：'")).allElementsBoundByIndex.filter { $0.frame.minY > height * 0.5 && $0.frame.maxY < height * 0.8 }
+        guard let row = rows.first else { return XCTFail("no comments") }
+        let words = row.label, place = row.frame.minY
+        keep("reading")
+        sleep(15)
+        keep("reading later")
+        let now = app.staticTexts.matching(NSPredicate(format: "label == %@", words)).firstMatch
+        XCTAssertTrue(now.exists)
+        XCTAssertEqual(now.frame.minY, place, accuracy: 3)
+    }
+
+    /// The keyboard may move the text field, never the picture.
+    func testTypingLeavesPicture() {
+        launch("-open", room, "-typing", "YES")
+        let picture = app.buttons["画面"].firstMatch, field = app.textFields["发弹幕"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10) && field.waitForExistence(timeout: 5))
+        let before = picture.frame
+        field.tap()
+        let keys = app.keyboards.firstMatch
+        XCTAssertTrue(keys.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertEqual(picture.frame, before)
+        XCTAssertLessThanOrEqual(field.frame.maxY, keys.frame.minY + 1)
+        keep("typing")
+    }
+
+    /// Two side by side on a narrow screen and three on a wide one, all of one size, however many are live.
+    func testCardsShareTheRow() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for (turn, few) in [(UIDeviceOrientation.portrait, 0), (.portrait, 2), (.landscapeLeft, 0)] {
+            XCUIDevice.shared.orientation = turn
+            launch("-few", "\(few)")
+            let cards = app.buttons.matching(identifier: "card")
+            XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 25))
+            sleep(4)
+            keep("live \(few) \(turn.isPortrait ? "upright" : "sideways")")
+            let live = cards.allElementsBoundByIndex.filter { $0.label.contains("，直播中") }.map(\.frame)
+            let rows = Dictionary(grouping: live) { Int($0.minY.rounded()) }.sorted { $0.key < $1.key }.map { $0.value.count }
+            let across = app.frame.width < 600 ? 2 : 3
+            for row in rows.dropLast() { XCTAssertEqual(row, across) }
+            // On its side a phone keeps its edges free.
+            if let first = live.first, turn.isPortrait {
+                XCTAssertEqual(first.width, app.frame.width / CGFloat(across), accuracy: app.frame.width * 0.08)
+                // A favourite has its shadow besides.
+                for one in live { XCTAssertEqual(one.width, first.width, accuracy: 8); XCTAssertEqual(one.height, first.height, accuracy: 8) }
+            }
+            app.terminate()
+        }
+    }
+
+    /// Left rooms go on in the corner, can be moved, opened again and closed.
+    func testMiniPlayer() {
+        launch("-hold", "YES")
+        let picture = app.buttons["画面"].firstMatch, mini = app.buttons["mini"].firstMatch
+        let card = app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS '，直播中'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 25))
+        sleep(4)
+        card.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 15))
+        press("返回")
+        XCTAssertTrue(mini.waitForExistence(timeout: 4))
+        XCTAssertTrue(picture.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(button("暂停播放").waitForExistence(timeout: 5), "not playing in the corner")
+        sleep(2)
+        keep("corner")
+        let before = mini.frame
+        mini.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0.1)
+        sleep(1)
+        XCTAssertLessThan(mini.frame.midX, before.midX)
+        XCTAssertLessThan(mini.frame.midY, before.midY)
+        keep("moved")
+        button("暂停播放").tap()
+        XCTAssertTrue(button("继续播放").waitForExistence(timeout: 3))
+        button("继续播放").tap()
+        XCTAssertTrue(button("暂停播放").waitForExistence(timeout: 12))
+        mini.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 5))
+        sleep(2)
+        keep("opened again")
+        press("返回")
+        XCTAssertTrue(mini.waitForExistence(timeout: 4) && picture.waitForNonExistence(timeout: 4))
+        sleep(1)
+        keep("corner again")
+        button("关闭小窗").tap()
+        XCTAssertTrue(mini.waitForNonExistence(timeout: 3))
+    }
+
+    /// From the corner to the home screen and back, where the system can show its own window. The room must still be there and open again.
+    func testMiniPlayerAndHome() {
+        launch("-open", room, "-hold", "YES")
+        let picture = app.buttons["画面"].firstMatch, mini = app.buttons["mini"].firstMatch
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
+        press("返回")
+        XCTAssertTrue(button("暂停播放").waitForExistence(timeout: 6))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(4)
+        keep("home")
+        app.activate()
+        sleep(3)
+        keep("back")
+        if mini.exists { mini.tap() } else { app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS %@", star)).firstMatch.tap() }
+        XCTAssertTrue(picture.waitForExistence(timeout: 6))
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 12))
+        sleep(2)
+        keep("open")
+        press("返回")
+        XCTAssertTrue(mini.waitForExistence(timeout: 5))
+    }
+
+    /// A flick to either side sends the small window off. A calm drag to the other side does not.
+    func testMiniPlayerFlick() {
+        launch("-open", room, "-hold", "YES")
+        let mini = app.buttons["mini"].firstMatch, card = app.buttons.matching(identifier: "card").firstMatch
+        for way in [CGFloat(1), -1] {
+            XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
+            press("返回")
+            XCTAssertTrue(mini.waitForExistence(timeout: 5))
+            sleep(2)
+            let middle = mini.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            if way < 0 {
+                middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: -app.frame.width * 0.48, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
+                sleep(1)
+                XCTAssertTrue(mini.exists, "a calm drag closed it")
+                XCTAssertLessThan(mini.frame.midX, app.frame.midX)
+            }
+            let from = mini.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: way * 90, dy: 4)), withVelocity: 1800, thenHoldForDuration: 0)
+            XCTAssertTrue(mini.waitForNonExistence(timeout: 3), "still there after \(way)")
+            if way > 0 { XCTAssertTrue(card.waitForExistence(timeout: 15)); app.terminate(); launch("-open", room, "-hold", "YES") }
+        }
+    }
+
+    /// Comments and captions go along to the corner and come back.
+    func testMiniPlayerWords() {
+        launch("-open", room, "-caption", "他说这一局一定要赢，不然今天就不下播了|He said they have to win this one or he is not ending the stream")
+        let mini = app.buttons["mini"].firstMatch
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
+        let caption = app.descendants(matching: .any)["字幕行"].firstMatch, already = caption.exists
+        func turn() { press("字幕"); XCTAssertTrue(app.buttons["显示字幕"].firstMatch.waitForExistence(timeout: 4)); app.buttons["显示字幕"].firstMatch.tap(); sleep(1) }
+        if !already { turn() }
+        XCTAssertTrue(caption.waitForExistence(timeout: 4))
+        press("返回")
+        XCTAssertTrue(mini.waitForExistence(timeout: 5))
+        sleep(7)
+        keep("corner words")
+        mini.tap()
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 6))
+        sleep(7)
+        XCTAssertTrue(caption.exists)
+        keep("open again")
+        press("返回")
+        XCTAssertTrue(mini.waitForExistence(timeout: 5))
+        sleep(5)
+        keep("corner once more")
+        // As it was, for the other tests.
+        mini.tap()
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 6))
+        if !already { turn() }
+    }
+
+    /// YouTube's own player goes to the corner and back as well.
+    func testMiniPlayerYouTube() {
+        launch("-open", "youtube|@LofiGirl")
+        let mini = app.buttons["mini"].firstMatch
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 25))
+        sleep(7)
+        keep("youtube")
+        button("返回").tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 5))
+        sleep(3)
+        keep("youtube corner")
+        mini.tap()
+        XCTAssertTrue(button("返回").waitForExistence(timeout: 5))
+        sleep(3)
+        keep("youtube again")
+        button("返回").tap()
+        XCTAssertTrue(button("关闭小窗").waitForExistence(timeout: 5))
+        sleep(1)
+        button("关闭小窗").tap()
+        XCTAssertTrue(mini.waitForNonExistence(timeout: 3))
+    }
+
+    /// The theme changes at once and back again.
+    func testThemes() {
+        launch("-tab", "2")
+        func choose(_ name: String) {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '主题'")).firstMatch
+            for _ in 0..<5 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+            row.tap()
+            let item = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 4))
+            item.tap()
+            sleep(1)
+        }
+        choose("深色")
+        keep("dark settings")
+        app.buttons["直播"].firstMatch.tap()
+        sleep(10)
+        keep("dark wall")
+        app.buttons["关注"].firstMatch.tap()
+        sleep(2)
+        keep("dark follows")
+        app.buttons["设置"].firstMatch.tap()
+        choose("浅色")
+        keep("light settings")
+        choose("跟随系统")
+        keep("system settings")
+    }
+
+    func testWallAndFollows() {
+        launch()
+        XCTAssertTrue(app.buttons.matching(identifier: "card").firstMatch.waitForExistence(timeout: 20))
+        sleep(4)
+        keep("wall")
+        for _ in 0..<9 { app.swipeUp(velocity: .fast) }
+        sleep(1)
+        keep("offline")
+        app.terminate()
+        launch("-tab", "1")
+        XCTAssertTrue(app.buttons.matching(identifier: "small").firstMatch.waitForExistence(timeout: 5))
+        sleep(6)
+        keep("follows")
+        app.terminate()
+        launch("-tab", "2")
+        sleep(1)
+        keep("settings")
+    }
+
+    /// People to discover: another set, one followed, one never shown again, and one opened.
+    func testSuggest() {
+        launch()
+        XCTAssertTrue(button("推荐").waitForExistence(timeout: 10))
+        button("推荐").tap()
+        let cards = app.buttons.matching(identifier: "suggestion"), follow = app.buttons.matching(identifier: "follow").firstMatch
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 30))
+        sleep(5)
+        keep("suggest")
+        let first = cards.firstMatch.label
+        XCTAssertFalse(app.navigationBars["推荐"].buttons["刷新"].exists)
+        // Clear of the tabs.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        keep("next")
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH '换一批'")).firstMatch.tap()
+        sleep(1)
+        XCTAssertNotEqual(cards.firstMatch.label, first)
+        let name = follow.label.replacingOccurrences(of: "关注", with: "")
+        follow.tap()
+        XCTAssertTrue(button("已关注" + name).waitForExistence(timeout: 3))
+        let second = cards.element(boundBy: 1), gone = second.label
+        second.press(forDuration: 1.2)
+        XCTAssertTrue(button("不感兴趣").waitForExistence(timeout: 4))
+        keep("menu")
+        button("不感兴趣").tap()
+        sleep(2)
+        XCTAssertFalse(app.buttons[gone].exists)
+        app.swipeUp()
+        sleep(4)
+        keep("more")
+        app.swipeDown(); app.swipeDown()
+        cards.firstMatch.tap()
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 8))
+        sleep(9)
+        keep("open")
+    }
+
+    func testAddByLinkAndRemove() {
+        launch()
+        button("添加主播").tap()
+        let field = app.textFields["直播间链接或房间号"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("https://kick.com/xqc")
+        button("查找").tap()
+        XCTAssertTrue(button("进入直播间").waitForExistence(timeout: 15))
+        app.buttons["follow"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["直播"].waitForExistence(timeout: 5))
+        let search = app.textFields["名字或房间号"].firstMatch
+        if !search.waitForExistence(timeout: 2) { app.buttons["搜索"].firstMatch.tap() }
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("xqc")
+        // Twitch has a room of the same name; the added one is the Kick card.
+        let kick = app.buttons.matching(NSPredicate(format: "identifier IN {'small', 'card'} AND label CONTAINS '，Kick，'")).firstMatch
+        XCTAssertTrue(kick.waitForExistence(timeout: 8))
+        keep("search")
+        // Scrolling puts the keyboard away.
+        if app.keyboards.firstMatch.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))); XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3)) }
+        kick.press(forDuration: 1)
+        XCTAssertTrue(button("取消关注").waitForExistence(timeout: 3))
+        button("取消关注").tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 3))
+        app.alerts.buttons["取消关注"].firstMatch.tap()
+        XCTAssertTrue(kick.waitForNonExistence(timeout: 5))
+    }
+
+    /// Sliding on the left half changes the volume and on the right half the brightness. Neither closes the player, from a card or without one.
+    func testSlidesForVolumeAndBrightness() {
+        launch("-linger", "4")
+        let card = app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS %@", star)).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        card.tap()
+        let picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 6))
+        sleep(2)
+        let level = app.descendants(matching: .any).matching(identifier: "调节").firstMatch
+        func slide(_ side: CGFloat, _ by: CGFloat, _ name: String) -> Int {
+            let start = picture.coordinate(withNormalizedOffset: CGVector(dx: side, dy: by < 0 ? 0.75 : 0.3))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: by)), withVelocity: .default, thenHoldForDuration: 0.2)
+            XCTAssertTrue(level.waitForExistence(timeout: 3), name)
+            XCTAssertEqual(level.label, name)
+            let value = Int(level.value as? String ?? "") ?? -1
+            keep(name + " \(by)")
+            XCTAssertTrue(level.waitForNonExistence(timeout: 6), "still there")
+            XCTAssertTrue(picture.exists, "the player closed")
+            return value
+        }
+        for place in ["upright", "sideways"] {
+            if place == "sideways" { XCUIDevice.shared.orientation = .landscapeLeft; sleep(3) }
+            _ = slide(0.2, 90, "音量")
+            _ = slide(0.2, -60, "音量")
+            let dark = slide(0.8, 90, "亮度"), bright = slide(0.8, -60, "亮度")
+            XCTAssertGreaterThan(bright, dark, place)
+        }
+        // Hard pulls, as they used to close it.
+        for side in [0.3, 0.5, 0.7] {
+            picture.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.95)), withVelocity: .fast, thenHoldForDuration: 0)
+            sleep(2)
+            XCTAssertTrue(picture.exists, "closed by a pull at \(side)")
+        }
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .fast, thenHoldForDuration: 0)
+        sleep(2)
+        XCTAssertTrue(picture.exists, "closed by a pull on the chat")
+        press("返回")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+    }
+
+    /// Opens a card and leaves by the button, again and again, at moments around the arrival of the picture.
+    func testCardOpensAndCloses() {
+        launch("-hold", "YES")
+        let card = app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS %@", star)).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        for round in 0..<6 {
+            card.tap()
+            let picture = app.buttons["画面"].firstMatch
+            XCTAssertTrue(picture.waitForExistence(timeout: 6))
+            Thread.sleep(forTimeInterval: 0.6 + Double(round) * 0.4)
+            press("返回")
+            XCTAssertTrue(picture.waitForNonExistence(timeout: 3), "round \(round)")
+            XCTAssertTrue(card.waitForExistence(timeout: 5) && card.isHittable)
+        }
+    }
+
+    /// Pastes a made-up sign-in, finds it again after a restart, and signs out. Huya cannot tell that it is made up. Douyin can, and it is turned down.
+    func testPasteKeepAndSignOut() {
+        launch("-tab", "2")
+        func open() { app.buttons.matching(NSPredicate(format: "label BEGINSWITH '平台账号'")).firstMatch.tap() }
+        open()
+        app.buttons["粘贴登录凭证"].firstMatch.tap()
+        UIPasteboard.general.string = "nothing useful"
+        let paste = app.buttons.matching(NSPredicate(format: "label IN {'粘贴', 'Paste'}")), saved = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '已保存'"))
+        XCTAssertTrue(paste.firstMatch.waitForExistence(timeout: 5))
+        // In the order of the list: Bilibili, Douyu, Huya, Douyin.
+        paste.element(boundBy: 2).tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '没有找到虎牙'")).firstMatch.waitForExistence(timeout: 5))
+        UIPasteboard.general.string = "yyuid=1234; udb_biztoken=made-up"
+        paste.element(boundBy: 2).tap()
+        XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 5))
+        // One after another, without leaving the page. This one is a bare token that the platform does not know.
+        UIPasteboard.general.string = "0123456789abcdef0123456789abcdef"
+        paste.element(boundBy: 3).tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '失效'")).firstMatch.waitForExistence(timeout: 12))
+        keep("paste")
+        button("完成").tap()
+        app.terminate()
+        app.launch()
+        open()
+        for name in ["虎牙"] {
+            let options = app.buttons["\(name)账号选项"].firstMatch
+            XCTAssertTrue(options.waitForExistence(timeout: 5), "lost after a restart")
+            options.tap()
+            app.buttons["退出登录"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["退出登录"].firstMatch.waitForExistence(timeout: 3))
+            app.buttons["退出登录"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["登录\(name)"].firstMatch.waitForExistence(timeout: 5))
+        }
+    }
+
+    /// Every sign-in page opens on its own site.
+    func testSignInOne() { openSignIn("虎牙", "Kick", "斗鱼") }
+    func testSignInKick() { openSignIn("Kick") }
+    func testSignInTwo() { openSignIn("哔哩哔哩", "Twitch", "抖音", "YouTube") }
+
+    func testSignInThree() { openSignIn("AcFun", "快手", "YY", "央视网") }
+    func testSignInFour() { openSignIn("咪咕视频", "小红书", "腾讯体育") }
+    func testSignInFive() { openSignIn("TikTok", "Rumble", "ESPN") }
+
+    /// Where nothing tells that a sign-in worked, the person says so, and can sign out again. The site itself opens as well.
+    func testSignInByHand() {
+        launch("-tab", "2")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '平台账号'")).firstMatch.tap()
+        let open = app.buttons["登录Rumble"].firstMatch, options = app.buttons["Rumble账号选项"].firstMatch
+        reach(open)
+        open.tap()
+        XCTAssertTrue(button("我已登录").waitForExistence(timeout: 8))
+        button("我已登录").tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 8))
+        keep("signed")
+        options.tap()
+        app.buttons["退出登录"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["退出登录"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["退出登录"].firstMatch.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        let site = app.buttons["打开ESPN官网"].firstMatch
+        reach(site)
+        site.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 8))
+        sleep(6)
+        keep("site")
+        button("完成").tap()
+        XCTAssertTrue(site.waitForExistence(timeout: 5))
+    }
+
+    /// Television channels are picked from a list, and a room in a web page opens with the way to the page itself.
+    func testChannelAndPage() {
+        launch()
+        button("添加主播").tap()
+        let field = app.textFields["直播间链接或房间号"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '平台'")).firstMatch.tap()
+        app.buttons["央视网"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["CCTV-5 体育"].firstMatch.waitForExistence(timeout: 5))
+        keep("channels")
+        app.buttons["CCTV-13 新闻"].firstMatch.tap()
+        XCTAssertTrue(button("进入直播间").waitForExistence(timeout: 10))
+        button("进入直播间").tap()
+        XCTAssertTrue(app.buttons["打开官方网页"].firstMatch.waitForExistence(timeout: 10))
+        sleep(14)
+        keep("room")
+        app.buttons["打开官方网页"].firstMatch.tap()
+        let site = app.navigationBars["央视网"]
+        XCTAssertTrue(site.waitForExistence(timeout: 5))
+        site.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["打开官方网页"].firstMatch.waitForExistence(timeout: 5))
+        button("返回").tap()
+        XCTAssertTrue(app.navigationBars["直播"].waitForExistence(timeout: 8))
+    }
+
+    /// The coming matches are on the suggestions page, can be searched by game, and open their room.
+    /// The whole time is on every card, upright and sideways.
+    func testMatchTimes() {
+        launch("-tab", "3")
+        XCTAssertTrue(app.buttons["match"].firstMatch.waitForExistence(timeout: 20))
+        for (name, way) in [("upright", UIDeviceOrientation.portrait), ("sideways", .landscapeLeft)] {
+            XCUIDevice.shared.orientation = way
+            sleep(3)
+            keep("strip \(name)")
+        }
+        app.buttons["搜索和全部"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["赛事"].waitForExistence(timeout: 5))
+        sleep(2)
+        keep("all sideways")
+        app.buttons["已结束"].firstMatch.tap()
+        sleep(3)
+        keep("over sideways")
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// The leagues beside the esports: the page, one league, a search by the Chinese name, and a match's own page.
+    func testSports() {
+        launch("-tab", "3")
+        let all = app.buttons["搜索和全部"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 20))
+        all.tap()
+        let sport = app.buttons["体育"].firstMatch
+        XCTAssertTrue(sport.waitForExistence(timeout: 5))
+        sport.tap()
+        let nba = app.buttons["NBA"].firstMatch
+        XCTAssertTrue(nba.waitForExistence(timeout: 25))
+        sleep(3)
+        keep("sports")
+        nba.tap()
+        sleep(2)
+        keep("nba")
+        app.buttons["已结束"].firstMatch.tap()
+        sleep(2)
+        keep("nba over")
+        app.buttons["接下来"].firstMatch.tap()
+        sleep(1)
+        let field = app.searchFields.firstMatch
+        field.tap()
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 4) { field.tap(); sleep(2) }
+        field.typeText("湖人")
+        let one = app.buttons.matching(NSPredicate(format: "identifier == 'match' AND label CONTAINS '湖人'")).firstMatch
+        XCTAssertTrue(one.waitForExistence(timeout: 6))
+        keep("found")
+        one.tap()
+        sleep(6)
+        keep("page")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        keep("page sideways")
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// What somebody sees who has just installed the app: no list, no SimHei, something to begin with.
+    func testFreshStart() {
+        launch("-fresh", "YES")
+        let look = app.buttons["看看谁在播"].firstMatch
+        XCTAssertTrue(look.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["card"].exists)
+        sleep(1)
+        keep("welcome")
+        app.buttons["关注"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["还没有关注主播"].waitForExistence(timeout: 4))
+        keep("follows")
+        app.buttons["直播"].firstMatch.tap()
+        look.tap()
+        let card = app.buttons.matching(identifier: "suggestion").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 25))
+        sleep(3)
+        keep("suggest")
+        app.buttons["设置"].firstMatch.tap()
+        let about = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '关于 LiveRadar'")).firstMatch
+        for _ in 0..<8 where !(about.exists && about.isHittable) { app.swipeUp() }
+        about.tap()
+        XCTAssertTrue(app.navigationBars["关于"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.swipeUp()
+        sleep(1)
+        keep("about")
+    }
+
+    func testBrand() {
+        launch()
+        XCTAssertTrue(app.buttons.matching(identifier: "card").firstMatch.waitForExistence(timeout: 20))
+        sleep(3)
+        keep("wall")
+        app.buttons["设置"].firstMatch.tap()
+        let about = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '关于 LiveRadar'")).firstMatch
+        for _ in 0..<8 where !(about.exists && about.isHittable) { app.swipeUp() }
+        keep("settings")
+        about.tap()
+        XCTAssertTrue(app.navigationBars["关于"].waitForExistence(timeout: 5))
+        sleep(1)
+        keep("about")
+    }
+
+    func testMatches() {
+        launch("-tab", "3")
+        let match = app.buttons["match"].firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 20))
+        keep("strip")
+        app.buttons["搜索和全部"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["赛事"].waitForExistence(timeout: 5))
+        sleep(2)
+        keep("all")
+        app.buttons["已结束"].firstMatch.tap()
+        sleep(3)
+        keep("over")
+        app.buttons["接下来"].firstMatch.tap()
+        let field = app.searchFields.firstMatch
+        // The list may still be moving into place, and then the first tap is lost.
+        sleep(1)
+        field.tap()
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 4) { field.tap(); sleep(2) }
+        field.typeText("没有这支队")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '没有找到'")).firstMatch.waitForExistence(timeout: 6))
+        field.buttons.firstMatch.tap()
+        // An iPad puts the keyboard away when the field is cleared.
+        sleep(1)
+        if !app.keyboards.firstMatch.exists { field.tap(); sleep(1) }
+        field.typeText("KPL")
+        let one = app.buttons.matching(NSPredicate(format: "identifier == 'match' AND label CONTAINS 'KPL'")).firstMatch
+        XCTAssertTrue(one.waitForExistence(timeout: 6))
+        keep("found")
+        one.tap()
+        XCTAssertTrue(button("返回").waitForExistence(timeout: 10))
+        sleep(6)
+        keep("room")
+    }
+
+    /// A pretended match with a name many streamers write in their titles now: the choice of rooms, and the way into one.
+    func testWhereToWatch() {
+        launch("-tab", "3", "-match", ProcessInfo.processInfo.environment["MATCH"] ?? "妹jor|7|甲队|乙队|21144080")
+        let match = app.buttons["match"].firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 20))
+        sleep(6)
+        keep("card")
+        match.tap()
+        let rows = app.buttons.matching(identifier: "where")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 8))
+        sleep(3)
+        keep("where")
+        XCTAssertGreaterThan(rows.count, 1)
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(button("返回").waitForExistence(timeout: 12))
+        sleep(6)
+        keep("room")
+    }
+
+    /// Made-up weeks, to look at the page and its three stretches.
+    func testStats() {
+        launch("-tab", "2", "-stats", "YES")
+        sleep(1)
+        keep("settings")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '观看统计'")).firstMatch.tap()
+        let total = app.staticTexts["total"].firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let week = total.label
+        keep("week")
+        app.swipeUp()
+        keep("week2")
+        app.swipeDown()
+        app.buttons["30 天"].firstMatch.tap()
+        sleep(1)
+        XCTAssertNotEqual(total.label, week)
+        keep("month")
+        app.swipeUp(); app.swipeUp()
+        let clear = app.buttons["清除全部记录"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 4))
+        clear.tap()
+        app.buttons["清除"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["还没有观看记录"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// A little watching is written down, and shows up in the statistics under its room.
+    func testWatchingIsCounted() {
+        launch("-open", room)
+        sleep(32)
+        press("返回")
+        let mini = app.buttons["关闭小窗"].firstMatch
+        if mini.waitForExistence(timeout: 5) { mini.tap() }
+        app.buttons["设置"].firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '观看统计'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["total"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", star)).firstMatch.exists)
+        keep("counted")
+    }
+
+    /// The system's window over the home screen carries comments and captions, and the picture in it moves on. Only an iPad simulator has such a window.
+    func testWindowWithWords() { inWindow("-open", room) }
+    func testWindowWithWordsHLS() { inWindow("-open", ProcessInfo.processInfo.environment["HLSROOM"] ?? "twitch|jinnytty") }
+
+    private func inWindow(_ arguments: String...) {
+        app.launchArguments = ["-mute", "YES", "-scratch", "YES", "-hold", "YES", "-sample", "小窗里的弹幕|第二条弹幕", "-caption", "小窗里的字幕"] + arguments
+        app.launch()
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 25))
+        sleep(3)
+        keep("room")
+        XCUIDevice.shared.press(.home)
+        for step in 1...4 { sleep(3); keep("window\(step)") }
+        app.activate()
+        sleep(3)
+        keep("back")
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 10))
+        press("返回")
+        XCTAssertTrue(app.buttons["mini"].firstMatch.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        sleep(5)
+        keep("frommini")
+        app.activate()
+        sleep(3)
+        keep("miniback")
+    }
+
+    private func reach(_ one: XCUIElement) { for _ in 0..<5 where !one.exists || !one.isHittable { app.swipeUp() } }
+
+    /// A sign-in that is complete on YouTube's page counts here too, and signing out ends it for good.
+    func testYouTubeIsNoticed() {
+        launch("-tab", "2", "-seed", "YES")
+        func open() { app.buttons.matching(NSPredicate(format: "label BEGINSWITH '平台账号'")).firstMatch.tap() }
+        open()
+        let menu = app.buttons["YouTube账号选项"].firstMatch
+        if !menu.waitForExistence(timeout: 6) { app.swipeUp() }
+        XCTAssertTrue(menu.waitForExistence(timeout: 6))
+        XCTAssertTrue(menu.isHittable || { app.swipeUp(); return menu.isHittable }())
+        keep("youtube")
+        menu.tap()
+        app.buttons["退出登录"].firstMatch.tap()
+        let sure = app.buttons.matching(NSPredicate(format: "label == '退出登录'")).firstMatch
+        XCTAssertTrue(sure.waitForExistence(timeout: 3))
+        sure.tap()
+        XCTAssertTrue(app.buttons["登录YouTube"].firstMatch.waitForExistence(timeout: 5))
+        launch("-tab", "2")
+        open()
+        sleep(3)
+        XCTAssertFalse(menu.exists)
+    }
+
+    private func openSignIn(_ names: String...) {
+        launch("-tab", "2")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '平台账号'")).firstMatch.tap()
+        for name in names {
+            let open = app.buttons["登录" + name].firstMatch
+            if open.waitForExistence(timeout: 4) == false || !open.isHittable { reach(open) }
+            open.tap()
+            XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 8), name)
+            sleep(name == "虎牙" || name == "Kick" ? 9 : 5)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+            button("取消").tap()
+        }
+    }
+}
