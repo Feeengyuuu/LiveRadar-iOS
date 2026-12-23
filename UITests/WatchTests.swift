@@ -142,6 +142,33 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(ordered())
     }
 
+    /// The pictures of the README: official channels and made-up viewers, and nobody's own list.
+    func testReadmePictures() {
+        launch("-fresh", "YES")
+        XCTAssertTrue(app.buttons["看看谁在播"].firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        keep("1 welcome")
+        app.buttons["看看谁在播"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "suggestion").firstMatch.waitForExistence(timeout: 25))
+        app.buttons["搜索和全部"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["赛事"].waitForExistence(timeout: 5))
+        sleep(3)
+        keep("3 matches")
+        app.terminate()
+        launch("-fresh", "YES", "-rank", "5", "-together", "douyu|288016,huya|660000,twitch|eslcs,twitch|bobross")
+        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: 3).waitForExistence(timeout: 20))
+        if button("收起聊天").waitForExistence(timeout: 3) { button("收起聊天").tap() }
+        lay(.landscapeLeft)
+        // The advertisements at the start of a room take their time.
+        for step in 1...4 { sleep(18); keep("4 together \(step)") }
+        lay(.portrait)
+        app.terminate()
+        launch("-gallery", "YES")
+        XCTAssertTrue(app.descendants(matching: .any)["醒目留言"].firstMatch.waitForExistence(timeout: 20))
+        sleep(5)
+        keep("6 gifts")
+    }
+
     /// The star beside the title is lit for a favourite, and a touch changes it.
     func testStarInRoom() {
         launch("-open", room)

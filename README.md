@@ -10,7 +10,8 @@ LiveRadar 把你在不同平台关注的主播放在一起，谁开播了，一�
 - **赛程**：查电竞和体育比赛的时间，直接进官方直播间，也能看哪些主播在同步直播。
 - **观看统计**：看看自己的时间花在了哪里。
 
-<p align="center"><img src="docs/screens.png" width="820" alt="App 画面"></p>
+<p align="center"><img src="docs/together.webp" width="720" alt="同屏观看四个直播间"></p>
+<p align="center"><img src="docs/screens.png" width="820" alt="首页、赛程、礼物和醒目留言"></p>
 
 ## 自己打包安装
 
