@@ -233,3 +233,9 @@ extension Date {
         return minutes < 60 ? "\(minutes) 分钟" : "\(minutes / 60) 小时 \(minutes % 60) 分"
     }
 }
+
+extension View {
+    /// Ends the type of a large part here. SwiftUI reads a whole nested type in one go on the main thread, and an iPhone gives that thread
+    /// only 1 MB of stack: a page made in one piece crashes there as soon as it opens.
+    var sealed: AnyView { AnyView(self) }
+}

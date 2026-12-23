@@ -837,6 +837,8 @@ final class WatchTests: XCTestCase {
         sleep(1)
         XCTAssertNotEqual(cards.firstMatch.label, first)
         let name = follow.label.replacingOccurrences(of: "关注", with: "")
+        // On the small outer screen the first card may have gone past the top, where a touch only reaches the status bar.
+        if follow.frame.minY < 100 { app.swipeDown(velocity: .slow); sleep(1) }
         follow.tap()
         XCTAssertTrue(button("已关注" + name).waitForExistence(timeout: 3))
         let second = cards.element(boundBy: 1), gone = second.label

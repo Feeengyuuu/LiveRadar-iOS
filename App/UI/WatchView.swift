@@ -64,7 +64,7 @@ struct WatchView: View {
             let lift = writing ? max(keyboard, edge.bottom) : edge.bottom
             let layout = wide ? AnyLayout(HStackLayout(spacing: side && book ? fold!.width : 0)) : AnyLayout(VStackLayout(spacing: table ? fold!.height : 0))
             layout {
-                stage(full: wide, always: always, docked: wide && !side && preferences.options.cards, desk: desk, inside: wide ? EdgeInsets(top: edge.top, leading: side ? 0 : edge.leading, bottom: edge.bottom, trailing: side ? 0 : edge.trailing) : EdgeInsets(top: 0, leading: edge.leading, bottom: 0, trailing: edge.trailing))
+                stage(full: wide, always: always, docked: wide && !side && preferences.options.cards, desk: desk, inside: wide ? EdgeInsets(top: edge.top, leading: side ? 0 : edge.leading, bottom: edge.bottom, trailing: side ? 0 : edge.trailing) : EdgeInsets(top: 0, leading: edge.leading, bottom: 0, trailing: edge.trailing)).sealed
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(height: wide ? nil : tall)
                     .padding(.top, wide ? 0 : edge.top).padding(.leading, side ? edge.leading : 0)
@@ -72,24 +72,24 @@ struct WatchView: View {
                     .zIndex(1)
                 if desk {
                     VStack(spacing: 6) {
-                        topRow(full: true, desk: true)
-                        bottomRow(full: false, always: false, desk: true)
+                        topRow(full: true, desk: true).sealed
+                        bottomRow(full: false, always: false, desk: true).sealed
                         ChatPanel(session: session, overVideo: true).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped()
                     }
                     .foregroundStyle(theme.onStage).padding(.top, 8).padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
                     .background(theme.stage)
-                    .environment(\.colorScheme, .dark)
+                    .environment(\.colorScheme, .dark).sealed
                 } else if !wide {
                     // The keyboard covers this. The newest comments are only moved up in front of it, nothing is laid out anew.
                     VStack(spacing: 0) { header.zIndex(1); ChatPanel(session: session).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped() }
                         .padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
-                        .background(theme.background).transition(.move(edge: .bottom).combined(with: .opacity))
+                        .background(theme.background).sealed.transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if side {
                     ChatPanel(session: session, overVideo: true).scrollDismissesKeyboard(.immediately)
                         .background(theme.onStage.opacity(0.09)).clipShape(.rect(cornerRadius: theme.panelRadius))
                         .padding(.top, max(8, edge.top)).padding(.bottom, max(8, edge.bottom)).padding(.horizontal, 8)
                         .frame(width: panel).padding(.trailing, edge.trailing)
-                        .gesture(Across { if keyboard == 0 { chat($0, full: wide) } })
+                        .gesture(Across { if keyboard == 0 { chat($0, full: wide) } }).sealed
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
@@ -99,6 +99,7 @@ struct WatchView: View {
             // One field for every layout, always there: turning the phone keeps what is written, and it can take the keyboard at once.
             .overlay(alignment: .bottom) { if session.key.platform.canSend { field(wide: wide, desk: desk).padding(.leading, edge.leading).padding(.trailing, edge.trailing).offset(y: -lift) } }
             .animation(still ? nil : Self.ride, value: lift)
+            .sealed
             .overlay(alignment: wide ? .trailing : .bottom) {
                 PlayerPanel(title: "弹幕设置", open: $danmakuSheet, side: wide,
                             size: wide ? CGSize(width: min(400, size.width * 0.5) + edge.trailing, height: size.height) : CGSize(width: size.width, height: max(300, size.height - edge.top - tall - (table ? fold!.height : 0))),
@@ -124,9 +125,11 @@ struct WatchView: View {
             .persistentSystemOverlays(wide && !controls ? .hidden : .automatic)
             // Like the rest of the app, except that the clock over a dark picture has to be white.
             .preferredColorScheme(wide || desk ? .dark : around)
+            .sealed
         }
         .edgeBack { if danmakuSheet { danmakuSheet = false } else { close() } }
         .ignoresSafeArea() }
+        .sealed
         .airy()
         // Pulling down is for the volume and the brightness; the button and the left edge close the player.
         .interactiveDismissDisabled()
@@ -232,10 +235,10 @@ struct WatchView: View {
                     .accessibilityElement().accessibilityLabel("画面").accessibilityHint("显示或隐藏控制栏").accessibilityAddTraits(.isButton)
                     .accessibilityAction { controls ? hide() : touch() }
                 if !desk, full || !over { shade }
-                if docked, !over { tributes(inside).transition(.opacity) }
-                message.animation(.easeOut(duration: 0.2), value: session.phase)
+                if docked, !over { tributes(inside).sealed.transition(.opacity) }
+                message.sealed.animation(.easeOut(duration: 0.2), value: session.phase)
                 // Kept in place while hidden, so an open menu survives and showing it again costs nothing.
-                if !desk { overlay(full: full, always: always, inside: inside).allowsHitTesting(controls).accessibilityHidden(!controls) }
+                if !desk { overlay(full: full, always: always, inside: inside).sealed.allowsHitTesting(controls).accessibilityHidden(!controls) }
             }
         }
         // In the middle, because the comments fly at the top.
@@ -298,12 +301,12 @@ struct WatchView: View {
     private func overlay(full: Bool, always: Bool, inside: EdgeInsets) -> some View {
         ZStack {
             VStack(spacing: 0) {
-                topRow(full: full, desk: false)
+                topRow(full: full, desk: false).sealed
                 .padding(.horizontal, 12).padding(.top, 8 + inside.top).padding(.bottom, 6)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBar = $0 }
                 .modifier(Slide(shown: controls, from: -14))
                 Spacer(minLength: 0)
-                bottomRow(full: full, always: always, desk: false)
+                bottomRow(full: full, always: always, desk: false).sealed
                 .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8 + inside.bottom)
                 .modifier(Slide(shown: controls, from: 14))
             }
@@ -347,12 +350,13 @@ struct WatchView: View {
             if full {
                 // A row that is too long would make the picture wider than the screen. The outer screen of a folding phone needs two.
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { tools; if writes { writeField } else { Spacer(minLength: 0) }; picks(full: true); ends(full: true, always: always) }
-                    HStack(spacing: 8) { tools; if writes { round(.write, "写弹幕", write) }; Spacer(minLength: 0); picks(full: true); ends(full: true, always: always) }
+                    HStack(spacing: 8) { tools; if writes { writeField } else { Spacer(minLength: 0) }; picks(full: true); ends(full: true, always: always) }.sealed
+                    HStack(spacing: 8) { tools; if writes { round(.write, "写弹幕", write) }; Spacer(minLength: 0); picks(full: true); ends(full: true, always: always) }.sealed
                     VStack(spacing: 8) {
                         HStack(spacing: 8) { if writes { writeField } else { Spacer(minLength: 0) }; picks(full: true) }
                         HStack(spacing: 8) { tools; Spacer(minLength: 0); ends(full: true, always: always) }
                     }
+                    .sealed
                 }
             } else {
                 HStack(spacing: 8) {
