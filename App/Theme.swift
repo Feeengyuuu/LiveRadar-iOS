@@ -114,6 +114,13 @@ extension GeometryProxy {
     }
 }
 
+extension CGRect {
+    /// A bend from side to side: the phone stands half open on a table.
+    var lies: Bool { width > height && midY > 120 }
+    /// One from top to bottom: it is held like a book.
+    var stands: Bool { height > width && midX > 200 }
+}
+
 enum Icon: String {
     case live = "play.tv"
     case follows = "person.2"

@@ -61,6 +61,13 @@ public enum CoStreams {
         }.sorted { ($0.sure ? 1 : 0, $0.room.heat ?? 0) > ($1.sure ? 1 : 0, $1.room.heat ?? 0) }
     }
 
+    /// Who to put side by side: the match's own picture first, one is enough, then the largest rooms that surely show it. Empty when that is not at least two.
+    public static func party(_ match: Match, own: [RoomKey: RoomStatus], others: [CoStream]) -> [RoomStatus] {
+        let official = match.rooms.compactMap { own[$0] }.filter { $0.state == .live && $0.key.platform.joins }
+        let list = Array((official.prefix(1) + others.filter { $0.sure && $0.room.key.platform.joins }.map(\.room)).prefix(Mosaic.most))
+        return list.count > 1 ? list : []
+    }
+
     private static let old = ["重播", "回放", "录播", "回顾", "录像", "预告", "集锦", "恭喜", "轮播", "RERUN", "Rerun", "REPLAY"]
     private static let watching = ["看比赛", "看看比赛", "看会比赛", "解说比赛", "比赛解说", "二路", "陪看", "watch party", "Watch Party", "WATCH PARTY", "watchparty", "co-stream", "costream", "CO-STREAM"]
 

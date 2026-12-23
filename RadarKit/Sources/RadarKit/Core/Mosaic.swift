@@ -35,6 +35,24 @@ public enum Mosaic {
         return places
     }
 
+    /// On the two halves of a bent screen, so that no picture crosses the bend. A `main` one has the first half to itself.
+    public static func places(_ count: Int, main: Int?, on halves: [CGRect], gap: CGFloat = 4) -> [CGRect] {
+        guard let first = halves.first else { return [] }
+        func put(_ list: [CGRect], in half: CGRect) -> [CGRect] {
+            let used = list.map(\.maxY).max() ?? 0
+            return list.map { $0.offsetBy(dx: half.minX, dy: half.minY + max(0, half.height - used) / 2) }
+        }
+        guard halves.count > 1, count > 1 else { return put(places(count, main: main, in: first.size, gap: gap), in: first) }
+        let second = halves[1]
+        guard let main, (0..<count).contains(main) else {
+            let here = (count + 1) / 2
+            return put(places(here, main: nil, in: first.size, gap: gap), in: first) + put(places(count - here, main: nil, in: second.size, gap: gap), in: second)
+        }
+        var all = put(places(count - 1, main: nil, in: second.size, gap: gap), in: second)
+        all.insert(contentsOf: put(places(1, main: nil, in: first.size, gap: gap), in: first), at: main)
+        return all
+    }
+
     private static func even(_ count: Int, _ size: CGSize, _ gap: CGFloat) -> [CGRect] {
         var best = CGSize.zero, columns = 1
         for wide in 1...count {

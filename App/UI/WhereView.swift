@@ -7,6 +7,8 @@ struct WhereView: View {
     @Environment(\.dismiss) private var dismiss
     let match: Match
     let choose: (Streamer) -> Void
+    /// Several of them at once.
+    let gather: () -> Void
     private let store = MatchStore.shared
 
     var body: some View {
@@ -30,6 +32,19 @@ struct WhereView: View {
             .navigationTitle("去哪里看").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .refreshable { await store.look(match) }
+            .safeAreaInset(edge: .bottom) {
+                let party = store.party(match)
+                if !party.isEmpty {
+                    Button(action: gather) {
+                        HStack(spacing: 9) {
+                            Icon.together.image.font(.system(size: 16, weight: .semibold))
+                            Text("同屏看这 \(party.count) 个").font(theme.body.weight(.semibold))
+                        }
+                        .foregroundStyle(.white).padding(.horizontal, 22).frame(minHeight: 50).background(theme.live, in: .capsule).contentShape(.capsule)
+                    }
+                    .buttonStyle(PressStyle()).padding(.bottom, 10).accessibilityIdentifier("gather").accessibilityLabel("同屏看" + party.map(\.name).joined(separator: "、"))
+                }
+            }
         }
         .presentationDetents([.medium, .large])
         .task { await store.look(match) }

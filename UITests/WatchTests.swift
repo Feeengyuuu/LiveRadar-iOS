@@ -11,8 +11,9 @@ final class WatchTests: XCTestCase {
         app = XCUIApplication()
         // HINGE=180 runs a folding phone opened up, 90 half open. Closed otherwise.
         if let hinge = XCUIDevice.shared.hinge {
-            let angle = Double(ProcessInfo.processInfo.environment["HINGE"] ?? "") ?? 0
-            if abs(hinge.angle - angle) > 1 { hinge.angle = angle; sleep(3) }
+            // The system counts in radians.
+            let angle = (Double(ProcessInfo.processInfo.environment["HINGE"] ?? "") ?? 0) * .pi / 180
+            if abs(hinge.angle - angle) > 0.02 { hinge.angle = angle; sleep(3) }
             opened = angle > 0
         }
         lay(.portrait)
@@ -65,6 +66,9 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(app.buttons["退出全屏"].waitForExistence(timeout: 5) || { touchPicture(); return button("退出全屏").waitForExistence(timeout: 3) }())
         let window = app.windows.firstMatch.frame
         XCTAssertGreaterThan(app.buttons["画面"].firstMatch.frame.height, window.height * 0.8)
+        XCTAssertLessThanOrEqual(app.buttons["画面"].firstMatch.frame.width, app.windows.firstMatch.frame.width + 1, "a row of controls has made the picture too wide")
+        sleep(1)
+        keep("full")
         // Only a narrow screen is turned on its side.
         if min(window.width, window.height) < max(window.width, window.height) * 0.6 { XCTAssertGreaterThan(window.width, window.height) }
         press("退出全屏")
@@ -142,6 +146,142 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(ordered())
     }
 
+    /// Half open, on a table and like a book: one room.
+    func testHalfOpen() throws {
+        try XCTSkipUnless(opened, "only on a folding phone, with HINGE=90")
+        for (name, way) in [("table", UIDeviceOrientation.portrait), ("book", .landscapeLeft)] {
+            lay(way)
+            launch("-open", room, "-hold", "YES")
+            let picture = app.buttons["画面"].firstMatch
+            XCTAssertTrue(picture.waitForExistence(timeout: 10))
+            sleep(7)
+            if button("显示聊天").exists { press("显示聊天"); sleep(2) }
+            keep("\(name) one")
+            let window = app.windows.firstMatch.frame, back = button("返回").frame
+            print("PROBE", name, window, picture.frame, back)
+            if name == "table" {
+                XCTAssertLessThan(picture.frame.maxY, window.midY + 2, "the picture stands")
+                XCTAssertGreaterThan(back.minY, window.midY - 2, "what is touched lies")
+                picture.tap()
+                XCTAssertTrue(button("返回").isHittable, "nothing hides them there")
+            } else if button("收起聊天").exists { XCTAssertLessThan(picture.frame.maxX, window.midX + 2, "the picture has the left half") }
+            app.terminate()
+        }
+    }
+
+    /// Folded while a room is being watched, a step at a time, closed, and opened again.
+    func testFoldsWhileWatching() throws {
+        try XCTSkipUnless(opened, "only on a folding phone, with HINGE=180")
+        let hinge = try XCTUnwrap(XCUIDevice.shared.hinge)
+        launch("-open", room)
+        let picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        sleep(6)
+        keep("0 open")
+        for (index, angle) in [130.0, 90, 50, 0, 90, 180].enumerated() {
+            hinge.angle = angle * .pi / 180
+            sleep(3)
+            keep("\(index + 1) at \(Int(angle))")
+            let window = app.windows.firstMatch.frame, below = [90, 130, 50].contains(angle)
+            if below {
+                XCTAssertLessThan(picture.frame.maxY, window.midY + 2)
+                XCTAssertEqual(picture.frame.width, window.width, accuracy: 2, "it is in its place already")
+                XCTAssertGreaterThan(button("返回").frame.minY, window.midY - 2)
+            }
+            print("PROBE", Int(angle), app.windows.firstMatch.frame, picture.frame, button("返回").exists ? button("返回").frame : .zero)
+        }
+    }
+
+    /// The same held like a book, with the chat beside the picture.
+    func testFoldsLikeABook() throws {
+        try XCTSkipUnless(opened, "only on a folding phone, with HINGE=180")
+        let hinge = try XCTUnwrap(XCUIDevice.shared.hinge)
+        lay(.landscapeLeft)
+        launch("-open", room, "-hold", "YES")
+        let picture = app.buttons["画面"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        sleep(5)
+        if button("显示聊天").exists { press("显示聊天"); sleep(1) }
+        keep("0 open")
+        for (index, angle) in [120.0, 90, 0, 90, 180].enumerated() {
+            hinge.angle = angle * .pi / 180
+            sleep(3)
+            keep("\(index + 1) at \(Int(angle))")
+            let window = app.windows.firstMatch.frame
+            print("PROBE", Int(angle), window, picture.frame)
+            if angle == 120 || angle == 90, window.width > window.height { XCTAssertLessThan(picture.frame.maxX, window.midX + 2, "the chat has the other half") }
+        }
+    }
+
+    /// Half open with several rooms, which a match brings together.
+    func testHalfTogether() throws {
+        try XCTSkipUnless(opened, "only on a folding phone, with HINGE=90")
+        gather()
+        for (name, way) in [("table", UIDeviceOrientation.portrait), ("book", .landscapeLeft)] {
+            lay(way)
+            sleep(name == "table" ? 9 : 4)
+            // Both are remembered from the last time.
+            if button("一大几小").exists { press("一大几小"); sleep(1) }
+            if button("显示聊天").exists { press("显示聊天"); sleep(1) }
+            keep("\(name) chat")
+            apart(name)
+            press("收起聊天")
+            sleep(1)
+            keep("\(name) pictures")
+            apart(name)
+            press("平分画面")
+            sleep(1)
+            keep("\(name) even")
+            apart(name)
+        }
+    }
+
+    /// No picture lies across the bend in the middle.
+    private func apart(_ name: String) {
+        let window = app.windows.firstMatch.frame, tiles = app.buttons.matching(identifier: "tile").allElementsBoundByIndex.map(\.frame)
+        XCTAssertGreaterThan(tiles.count, 1)
+        for tile in tiles {
+            let (low, high, middle) = name == "table" ? (tile.minY, tile.maxY, window.midY) : (tile.minX, tile.maxX, window.midX)
+            XCTAssertFalse(low < middle - 2 && high > middle + 2, "\(name): \(tile) lies across \(middle)")
+        }
+    }
+
+    private func gather() {
+        launch("-tab", "3", "-hold", "YES", "-match", ProcessInfo.processInfo.environment["MATCH"] ?? "妹jor|7|甲队|乙队|21144080")
+        XCTAssertTrue(app.buttons["match"].firstMatch.waitForExistence(timeout: 20))
+        let together = app.buttons.matching(identifier: "gather").firstMatch
+        XCTAssertTrue(together.waitForExistence(timeout: 20))
+        keep("card")
+        together.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: 1).waitForExistence(timeout: 10))
+    }
+
+    /// From a match to several of its rooms: by the button on the card, and by the one in the list of rooms.
+    func testGather() {
+        gather()
+        let sounds = app.buttons.matching(NSPredicate(format: "identifier == 'sound' AND label BEGINSWITH '关闭'"))
+        XCTAssertEqual(sounds.count, 1)
+        sleep(10)
+        keep("tiles")
+        press("增减直播间")
+        XCTAssertTrue(app.buttons.matching(identifier: "join").firstMatch.waitForExistence(timeout: 8))
+        sleep(1)
+        keep("more")
+        app.terminate()
+        launch("-tab", "3", "-hold", "YES", "-match", ProcessInfo.processInfo.environment["MATCH"] ?? "妹jor|7|甲队|乙队|21144080")
+        let match = app.buttons["match"].firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 20))
+        sleep(6)
+        // Beside the small button.
+        match.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "where").firstMatch.waitForExistence(timeout: 8))
+        sleep(2)
+        keep("where")
+        app.buttons.matching(identifier: "gather").allElementsBoundByIndex.last { $0.isHittable }?.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: 1).waitForExistence(timeout: 12))
+        keep("from the list")
+    }
+
     /// The pictures of the README: official channels and made-up viewers, and nobody's own list.
     func testReadmePictures() {
         launch("-fresh", "YES")
@@ -167,6 +307,14 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["醒目留言"].firstMatch.waitForExistence(timeout: 20))
         sleep(5)
         keep("6 gifts")
+    }
+
+    /// The pictures of the film: made-up viewers in the room that ROOM names, half open.
+    func testFilmPictures() throws {
+        try XCTSkipUnless(opened, "only on a folding phone, with HINGE=90")
+        launch("-fresh", "YES", "-alone", "YES", "-rank", "5", "-hold", "YES", "-open", room, "-sample", "海盐汽水=这个颜色好舒服|路过的猫=晚上好呀|北极星=放在桌上看刚刚好|三分糖=边吃饭边看|月球车=今天也来了|小鱼干=好治愈")
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 10))
+        for step in 1...4 { sleep(9); keep("half \(step)") }
     }
 
     /// The star beside the title is lit for a favourite, and a touch changes it.
@@ -1163,7 +1311,9 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(tiles.element(boundBy: many - 1).waitForExistence(timeout: 8))
         func loud() -> Int { app.buttons.matching(NSPredicate(format: "identifier == 'sound' AND label BEGINSWITH '关闭'")).count }
         XCTAssertEqual(loud(), 1)
+        // Both are remembered from the last time.
         if button("显示聊天").exists { press("显示聊天") }
+        if button("一大几小").exists { press("一大几小") }
         sleep(12)
         keep("main")
         let second = tiles.matching(NSPredicate(format: "label == %@", tiles.element(boundBy: 1).label)).firstMatch

@@ -130,6 +130,7 @@ struct MatchCard: View {
     let match: Match
     @State private var choosing = false
     @State private var chosen: Streamer?
+    @State private var gathering = false
     @State private var reading = false
     private let store = MatchStore.shared
 
@@ -159,10 +160,20 @@ struct MatchCard: View {
         .buttonStyle(PressStyle()).disabled(match.kind == .sport ? match.page == nil : match.room == nil && match.state != .live)
         .task(id: match.state) { if match.kind == .esports, match.state == .live { await store.look(match) } }
         // The room opens once the list is gone, or it would come up behind it.
-        .sheet(isPresented: $choosing, onDismiss: { if let chosen { Stage.shared.open(chosen) }; chosen = nil }) { WhereView(match: match) { chosen = $0; choosing = false } }
+        .sheet(isPresented: $choosing, onDismiss: { if gathering { Stage.shared.gather(match) } else if let chosen { Stage.shared.open(chosen, of: match) }; chosen = nil; gathering = false }) { WhereView(match: match) { chosen = $0; choosing = false } gather: { gathering = true; choosing = false } }
         .sheet(isPresented: $reading) { if let page = match.page { SitePage(url: page).ignoresSafeArea() } }
         .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityIdentifier("match").accessibilityLabel(words)
         .accessibilityHint(match.kind == .sport ? "打开 ESPN 比赛页" : match.state == .live ? "选择在哪里看" : match.room == nil ? "没有直播间" : "打开直播间")
+        // A button of its own on top of the card, in the place the card keeps free for it.
+        .overlay(alignment: .bottomTrailing) {
+            if several { Button { Stage.shared.gather(match) } label: { sideBySide.padding(.vertical, 7).padding(.leading, 6).contentShape(.rect) }.buttonStyle(PressStyle()).padding(.trailing, 14).padding(.bottom, 7).accessibilityLabel("同屏看官方和主播").accessibilityIdentifier("gather") }
+        }
+    }
+
+    private var several: Bool { match.kind == .esports && match.state == .live && !store.party(match).isEmpty }
+    private var sideBySide: some View {
+        HStack(spacing: 5) { Icon.together.image.font(.system(size: 11, weight: .bold)); Text("同屏").fontWeight(.semibold) }
+            .font(theme.small).lineLimit(1).fixedSize().foregroundStyle(theme.text).padding(.horizontal, 11).frame(minHeight: 30).background(Color.gray.opacity(0.16), in: .capsule)
     }
 
     /// Where it is shown, and the way there. The whole card leads there too.
@@ -171,11 +182,17 @@ struct MatchCard: View {
             let more = match.state == .live ? store.others[match.id]?.count ?? 0 : 0
             if match.room != nil || more > 0 {
                 ForEach(match.rooms, id: \.self) { PlatformLogo($0.platform, size: 18) }
-                Text(more > 0 ? (match.room == nil ? "\(more) 位主播" : "官方和 \(more) 位主播") : "官方直播").foregroundStyle(theme.quiet)
+                // Two buttons may leave it no room. Then the number alone says it.
+                ViewThatFits(in: .horizontal) {
+                    Text(more > 0 ? (match.room == nil ? "\(more) 位主播" : "官方和 \(more) 位主播") : "官方直播")
+                    Text(more > 0 ? "+\(more)" : "")
+                }
+                .foregroundStyle(theme.quiet)
                 Spacer(minLength: 4)
                 HStack(spacing: 5) { Icon.play.image.font(.system(size: 10, weight: .bold)); Text(match.state == .live ? "看直播" : "进直播间").fontWeight(.semibold) }
                     .foregroundStyle(match.state == .live ? .white : theme.text)
-                    .padding(.horizontal, 12).frame(minHeight: 30).background(match.state == .live ? theme.live : Color.gray.opacity(0.16), in: .capsule)
+                    .padding(.horizontal, 12).frame(minHeight: 30).background(match.state == .live ? theme.live : Color.gray.opacity(0.16), in: .capsule).fixedSize()
+                if several { sideBySide.hidden() }
             } else { Text("暂无直播").foregroundStyle(theme.quiet).frame(minHeight: 30) }
         }
         .font(theme.small).lineLimit(1)

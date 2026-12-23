@@ -48,9 +48,11 @@ struct WatchView: View {
             let edge = settle(size, now).edges
             let fold = box.fold
             // Half open on a table: the picture takes the upper half and everything to touch lies on the lower one.
-            let creased = fold.map { $0.width > $0.height && $0.midY > 120 } ?? false
+            let creased = fold?.lies ?? false
             let table = chosen != true && creased
-            let book = fold.map { $0.height > $0.width && $0.midX > 200 } ?? false
+            let book = fold?.stands ?? false
+            // A platform's own page keeps its controls.
+            let desk = table && !embedded
             // Beside the picture when it is wide enough to leave the video its room, below it otherwise.
             let lying = book || size.width > size.height * 1.15
             let wide = !table && ((roomy ? chosen : nil) ?? lying)
@@ -62,13 +64,22 @@ struct WatchView: View {
             let lift = writing ? max(keyboard, edge.bottom) : edge.bottom
             let layout = wide ? AnyLayout(HStackLayout(spacing: side && book ? fold!.width : 0)) : AnyLayout(VStackLayout(spacing: table ? fold!.height : 0))
             layout {
-                stage(full: wide, always: always, docked: wide && !side && preferences.options.cards, inside: wide ? EdgeInsets(top: edge.top, leading: side ? 0 : edge.leading, bottom: edge.bottom, trailing: side ? 0 : edge.trailing) : EdgeInsets(top: 0, leading: edge.leading, bottom: 0, trailing: edge.trailing))
+                stage(full: wide, always: always, docked: wide && !side && preferences.options.cards, desk: desk, inside: wide ? EdgeInsets(top: edge.top, leading: side ? 0 : edge.leading, bottom: edge.bottom, trailing: side ? 0 : edge.trailing) : EdgeInsets(top: 0, leading: edge.leading, bottom: 0, trailing: edge.trailing))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(height: wide ? nil : tall)
                     .padding(.top, wide ? 0 : edge.top).padding(.leading, side ? edge.leading : 0)
                     // Comments moved up over the keyboard are cut off for the eye only. What lies above them keeps its touches.
                     .zIndex(1)
-                if !wide {
+                if desk {
+                    VStack(spacing: 6) {
+                        topRow(full: true, desk: true)
+                        bottomRow(full: false, always: false, desk: true)
+                        ChatPanel(session: session, overVideo: true).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped()
+                    }
+                    .foregroundStyle(theme.onStage).padding(.top, 8).padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
+                    .background(theme.stage)
+                    .environment(\.colorScheme, .dark)
+                } else if !wide {
                     // The keyboard covers this. The newest comments are only moved up in front of it, nothing is laid out anew.
                     VStack(spacing: 0) { header.zIndex(1); ChatPanel(session: session).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped() }
                         .padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
@@ -82,9 +93,11 @@ struct WatchView: View {
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
+            // Folded, or on the other screen, everything is in its new place at once. Fading over would show two chats on top of each other.
+            .transaction(value: Shape(table: table, screen: size.width + size.height)) { $0.animation = nil }
             .background { wide || table ? theme.stage : theme.background }
             // One field for every layout, always there: turning the phone keeps what is written, and it can take the keyboard at once.
-            .overlay(alignment: .bottom) { if session.key.platform.canSend { field(wide: wide).padding(.leading, edge.leading).padding(.trailing, edge.trailing).offset(y: -lift) } }
+            .overlay(alignment: .bottom) { if session.key.platform.canSend { field(wide: wide, desk: desk).padding(.leading, edge.leading).padding(.trailing, edge.trailing).offset(y: -lift) } }
             .animation(still ? nil : Self.ride, value: lift)
             .overlay(alignment: wide ? .trailing : .bottom) {
                 PlayerPanel(title: "弹幕设置", open: $danmakuSheet, side: wide,
@@ -100,7 +113,6 @@ struct WatchView: View {
             .sensoryFeedback(.selection, trigger: touched) { _, now in now != nil }
             .chatDesk(session.desk, session, bottom: max(keyboard, edge.bottom))
             .animation(still ? nil : .spring(duration: 0.38, bounce: 0.12), value: side)
-            .animation(still ? nil : .spring(duration: 0.45, bounce: 0.1), value: table)
             .animation(still ? nil : .spring(duration: 0.4, bounce: 0.1), value: chosen)
             .animation(still ? nil : Self.ride, value: keyboard)
             .onChange(of: Held(size: size, edges: now), initial: true) { held = settle(size, now) }
@@ -111,7 +123,7 @@ struct WatchView: View {
             .statusBarHidden(wide && !controls)
             .persistentSystemOverlays(wide && !controls ? .hidden : .automatic)
             // Like the rest of the app, except that the clock over a dark picture has to be white.
-            .preferredColorScheme(wide ? .dark : around)
+            .preferredColorScheme(wide || desk ? .dark : around)
         }
         .edgeBack { if danmakuSheet { danmakuSheet = false } else { close() } }
         .ignoresSafeArea() }
@@ -146,15 +158,15 @@ struct WatchView: View {
         .sheet(item: $signingIn) { SignInView(platform: $0) }
     }
 
-    private func field(wide: Bool) -> some View {
+    private func field(wide: Bool, desk: Bool) -> some View {
         Composer(session: session, signingIn: $signingIn, writing: $writing)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 }
-            .background { if wide { RoundedRectangle(cornerRadius: 27).fill(.ultraThinMaterial) } else { theme.background } }
+            .background { if wide { RoundedRectangle(cornerRadius: 27).fill(.ultraThinMaterial) } else if desk { theme.stage } else { theme.background } }
             .frame(maxWidth: wide ? 620 : .infinity).padding(.bottom, wide ? 6 : 0)
             // Over the picture it only shows while something is written; until then a button of the controls stands for it.
             .opacity(wide && !writing ? 0 : 1).allowsHitTesting(!wide || writing).accessibilityHidden(wide && !writing)
             .animation(still ? nil : .easeOut(duration: 0.18), value: writing)
-            .environment(\.colorScheme, wide ? .dark : around)
+            .environment(\.colorScheme, wide || desk ? .dark : around)
     }
 
     private func write() {
@@ -166,11 +178,15 @@ struct WatchView: View {
 
     private func letGo() { if touched != nil { touched = nil; session.letDanmakuGo?() } }
 
+    /// How the phone is folded. The sum of the sides stays the same when it is only turned.
+    private struct Shape: Equatable { let table: Bool, screen: CGFloat }
+
     // MARK: picture
 
     private var embedded: Bool { if case .embed = session.surface { true } else { false } }
 
-    private func stage(full: Bool, always: Bool, docked: Bool, inside: EdgeInsets) -> some View {
+    /// With `desk` the controls are not on the picture but on the half below it.
+    private func stage(full: Bool, always: Bool, docked: Bool, desk: Bool, inside: EdgeInsets) -> some View {
         // What a card shows need not fly past as well.
         var danmaku = preferences.options.danmaku
         if docked { danmaku.highlights = false }
@@ -193,13 +209,13 @@ struct WatchView: View {
                 .sheet(isPresented: $site, onDismiss: { session.pageURL = nil; session.reload() }) { SiteView(platform: session.key.platform, url: url) }
                 .onChange(of: site) { if site { session.page?.loadHTMLString("", baseURL: nil) } }
             } else {
-                VideoSurface(session: session, surfaceID: session.surfaceID, scale: preferences.options.scale, danmaku: danmaku, topInset: controls ? topBar : 0, shape: CGSize(width: session.stats.width, height: session.stats.height))
+                VideoSurface(session: session, surfaceID: session.surfaceID, scale: preferences.options.scale, danmaku: danmaku, topInset: controls && !desk ? topBar : 0, shape: CGSize(width: session.stats.width, height: session.stats.height))
                     .scaleEffect(pinch)
                     .animation(still ? nil : .spring(duration: 0.35, bounce: 0.15), value: pinch == 1)
                 if preferences.options.captions.on, !over {
                     CaptionView(captions: session.captions, size: full ? preferences.options.captions.size : preferences.options.captions.size * 0.8)
                         .frame(maxWidth: 760).padding(.horizontal, 16).padding(.leading, inside.leading).padding(.trailing, inside.trailing)
-                        .padding(.bottom, inside.bottom + (controls ? 64 : 12)).frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, inside.bottom + (controls && !desk ? 64 : 12)).frame(maxHeight: .infinity, alignment: .bottom)
                         .animation(still ? nil : .spring(duration: 0.32, bounce: 0.1), value: controls)
                 }
                 // The card's picture carries the opening until the stream has one of its own.
@@ -215,11 +231,11 @@ struct WatchView: View {
                     })
                     .accessibilityElement().accessibilityLabel("画面").accessibilityHint("显示或隐藏控制栏").accessibilityAddTraits(.isButton)
                     .accessibilityAction { controls ? hide() : touch() }
-                if full || !over { shade }
+                if !desk, full || !over { shade }
                 if docked, !over { tributes(inside).transition(.opacity) }
                 message.animation(.easeOut(duration: 0.2), value: session.phase)
                 // Kept in place while hidden, so an open menu survives and showing it again costs nothing.
-                overlay(full: full, always: always, inside: inside).allowsHitTesting(controls).accessibilityHidden(!controls)
+                if !desk { overlay(full: full, always: always, inside: inside).allowsHitTesting(controls).accessibilityHidden(!controls) }
             }
         }
         // In the middle, because the comments fly at the top.
@@ -282,72 +298,111 @@ struct WatchView: View {
     private func overlay(full: Bool, always: Bool, inside: EdgeInsets) -> some View {
         ZStack {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    round(.back, "返回", close)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text(session.name.spaced).font(theme.heading).lineLimit(1)
-                            if let heat = session.heat { Label(heat.brief, systemImage: Icon.heat.rawValue).labelStyle(TightLabel()).font(theme.number).contentTransition(.numericText()).fixedSize() }
-                        }
-                        if full {
-                            HStack(spacing: 5) { PlatformLogo(session.key.platform, size: 15); Text((session.room?.title ?? "").spaced).font(theme.small).opacity(0.9).lineLimit(1) }
-                                .transition(.opacity)
-                        }
-                    }
-                    .shadow(color: .black.opacity(0.6), radius: 3)
-                    Spacer(minLength: 0)
-                    if !over { round(.mini, "缩成小窗") { if !roomy { turn(false) }; Stage.shared.shrink() } }
-                    if session.key.platform.joins { round(.together, "同屏观看") { Stage.shared.pick() } }
-                    sleepMenu
-                }
+                topRow(full: full, desk: false)
                 .padding(.horizontal, 12).padding(.top, 8 + inside.top).padding(.bottom, 6)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBar = $0 }
                 .modifier(Slide(shown: controls, from: -14))
                 Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    round(.refresh, "重新载入") { session.reload(); touch() }
-                    round(preferences.options.danmaku.on ? .danmakuOn : .danmakuOff, preferences.options.danmaku.on ? "关闭弹幕" : "打开弹幕") { preferences.options.danmaku.on.toggle(); touch() }
-                    round(.danmakuSettings, "弹幕设置") { danmakuSheet = true }
-                    CaptionMenu(session: session) {
-                        (preferences.options.captions.on ? Icon.captionsOn : .captionsOff).image.contentTransition(.symbolEffect(.replace)).font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(.rect)
-                    }
-                    .floatingControls()
-                    if full, session.key.platform.canSend {
-                        ViewThatFits(in: .horizontal) {
-                            Button(action: write) {
-                                Text(session.draft.isEmpty ? "发弹幕" : session.draft).lineLimit(1).font(theme.body).opacity(0.85)
-                                    .padding(.horizontal, 16).frame(minWidth: 120, idealWidth: 150, maxWidth: 340, minHeight: 44, alignment: .leading).contentShape(.capsule).floatingControls()
-                            }
-                            .buttonStyle(PressStyle()).accessibilityLabel("写弹幕")
-                            round(.write, "写弹幕", write)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else { Spacer(minLength: 0) }
-                    if !over { qualityMenu }
-                    if full {
-                        scaleMenu.transition(.scale.combined(with: .opacity))
-                        if session.key.platform.hasChat {
-                            round(.sideChat, preferences.options.sideChat ? "收起聊天" : "显示聊天") { preferences.options.sideChat.toggle(); touch() }.transition(.scale.combined(with: .opacity))
-                        }
-                    }
-                    if !always { round(full ? .shrink : .fullscreen, full ? "退出全屏" : "全屏") { turn(!full) }.transition(.scale.combined(with: .opacity)) }
-                }
+                bottomRow(full: full, always: always, desk: false)
                 .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8 + inside.bottom)
                 .modifier(Slide(shown: controls, from: 14))
             }
             .padding(.leading, inside.leading).padding(.trailing, inside.trailing)
             if session.phase == .playing || session.phase == .paused {
-                Button { session.phase == .paused ? session.resume() : session.pause(); touch() } label: {
-                    (session.phase == .paused ? Icon.play : .pause).image.contentTransition(.symbolEffect(.replace)).font(.system(size: 28, weight: .semibold)).frame(width: 68, height: 68).contentShape(.circle)
-                }
-                .buttonStyle(PressStyle(scale: 0.9)).floatingControls().keyboardShortcut(.space, modifiers: [])
-                .accessibilityLabel(session.phase == .paused ? "播放" : "暂停")
+                playButton(large: true)
                 .modifier(Slide(shown: controls, from: 0)).transition(.scale(scale: 0.8).combined(with: .opacity))
             }
         }
         .foregroundStyle(theme.onStage)
         .animation(still ? nil : controls ? .spring(duration: 0.32, bounce: 0.18) : .easeOut(duration: 0.2), value: controls)
         .animation(.easeOut(duration: 0.2), value: session.phase)
+    }
+
+    private func topRow(full: Bool, desk: Bool) -> some View {
+        HStack(spacing: 8) {
+            round(.back, "返回", close)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(session.name.spaced).font(theme.heading).lineLimit(1)
+                    if let heat = session.heat { Label(heat.brief, systemImage: Icon.heat.rawValue).labelStyle(TightLabel()).font(theme.number).contentTransition(.numericText()).fixedSize() }
+                }
+                if full {
+                    HStack(spacing: 5) { PlatformLogo(session.key.platform, size: 15); Text((session.room?.title ?? "").spaced).font(theme.small).opacity(0.9).lineLimit(1) }
+                        .transition(.opacity)
+                }
+            }
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            Spacer(minLength: 0)
+            if !over { round(.mini, "缩成小窗") { if !roomy { turn(false) }; Stage.shared.shrink() } }
+            if session.key.platform.joins { round(.together, "同屏观看") { Stage.shared.pick() } }
+            sleepMenu
+            if desk { followButton }
+        }
+        .padding(.horizontal, desk ? 12 : 0)
+    }
+
+    private func bottomRow(full: Bool, always: Bool, desk: Bool) -> some View {
+        let writes = full && session.key.platform.canSend
+        return Group {
+            if full {
+                // A row that is too long would make the picture wider than the screen. The outer screen of a folding phone needs two.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { tools; if writes { writeField } else { Spacer(minLength: 0) }; picks(full: true); ends(full: true, always: always) }
+                    HStack(spacing: 8) { tools; if writes { round(.write, "写弹幕", write) }; Spacer(minLength: 0); picks(full: true); ends(full: true, always: always) }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) { if writes { writeField } else { Spacer(minLength: 0) }; picks(full: true) }
+                        HStack(spacing: 8) { tools; Spacer(minLength: 0); ends(full: true, always: always) }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    tools
+                    Spacer(minLength: 0)
+                    if desk, session.phase == .playing || session.phase == .paused { playButton(large: false); Spacer(minLength: 0) }
+                    picks(full: false)
+                    ends(full: false, always: always)
+                }
+            }
+        }
+        .padding(.horizontal, desk ? 12 : 0)
+    }
+
+    @ViewBuilder private var tools: some View {
+        round(.refresh, "重新载入") { session.reload(); touch() }
+        round(preferences.options.danmaku.on ? .danmakuOn : .danmakuOff, preferences.options.danmaku.on ? "关闭弹幕" : "打开弹幕") { preferences.options.danmaku.on.toggle(); touch() }
+        round(.danmakuSettings, "弹幕设置") { danmakuSheet = true }
+        CaptionMenu(session: session) {
+            (preferences.options.captions.on ? Icon.captionsOn : .captionsOff).image.contentTransition(.symbolEffect(.replace)).font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .floatingControls()
+    }
+
+    private var writeField: some View {
+        Button(action: write) {
+            Text(session.draft.isEmpty ? "发弹幕" : session.draft).lineLimit(1).font(theme.body).opacity(0.85)
+                .padding(.horizontal, 16).frame(minWidth: 120, idealWidth: 150, maxWidth: 340, minHeight: 44, alignment: .leading).contentShape(.capsule).floatingControls()
+        }
+        .buttonStyle(PressStyle()).accessibilityLabel("写弹幕").frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func picks(full: Bool) -> some View {
+        if !over { qualityMenu }
+        if full { scaleMenu }
+    }
+
+    @ViewBuilder private func ends(full: Bool, always: Bool) -> some View {
+        if full, session.key.platform.hasChat {
+            round(.sideChat, preferences.options.sideChat ? "收起聊天" : "显示聊天") { preferences.options.sideChat.toggle(); touch() }
+        }
+        if !always { round(full ? .shrink : .fullscreen, full ? "退出全屏" : "全屏") { turn(!full) } }
+    }
+
+    private func playButton(large: Bool) -> some View {
+        Button { session.phase == .paused ? session.resume() : session.pause(); touch() } label: {
+            (session.phase == .paused ? Icon.play : .pause).image.contentTransition(.symbolEffect(.replace)).font(.system(size: large ? 28 : 21, weight: .semibold)).frame(width: large ? 68 : 54, height: large ? 68 : 54).contentShape(.circle)
+        }
+        .buttonStyle(PressStyle(scale: 0.9)).floatingControls().keyboardShortcut(.space, modifiers: [])
+        .accessibilityLabel(session.phase == .paused ? "播放" : "暂停")
     }
 
     private var over: Bool { switch session.phase { case .offline, .failed: true; default: false } }

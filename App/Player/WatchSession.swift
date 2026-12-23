@@ -164,7 +164,7 @@ import WebKit
         if let sample = UserDefaults.standard.string(forKey: "sample")?.split(separator: "|").map(String.init) {
             Task { [weak self] in
                 for round in 0..<40 {
-                    for (index, words) in sample.enumerated() { let parts = await ChatPart.sample(words, on: self?.key.platform ?? .douyu); self?.take(.message(ChatMessage(id: "sample\(round)-\(index)", user: "测试User\(index)", parts: parts, color: index % 2 == 1 ? 0xFFD94D : nil))) }
+                    for (index, line) in sample.enumerated() { let who = line.split(separator: "=").map(String.init), words = who.last ?? line; let parts = await ChatPart.sample(words, on: self?.key.platform ?? .douyu); self?.take(.message(ChatMessage(id: "sample\(round)-\(index)", user: who.count > 1 ? who[0] : "测试User\(index)", parts: parts, color: index % 2 == 1 ? 0xFFD94D : nil))) }
                     try? await Task.sleep(for: .seconds(6))
                 }
             }
@@ -502,6 +502,10 @@ import WebKit
 
     func openChat() {
         chatTask?.cancel()
+        #if DEBUG
+        // `-alone YES` leaves the real viewers out, for pictures that are shown to others.
+        if UserDefaults.standard.bool(forKey: "alone") { return }
+        #endif
         let stream = Platforms.service(key.platform).chat(key.id)
         chatTask = Task { [weak self] in
             for await event in stream {

@@ -16,6 +16,9 @@ import Testing
                      room("7", "巅峰赛", "西安WE小明"), room("8", "春季赛上分"), room("2", "解说KPL第一周")]
         let found = CoStreams.pick(rooms, for: one)
         #expect(found.map(\.room.key.id) == ["3", "2", "8", "1"] && found.map(\.sure) == [true, true, true, false])
+        let official = RoomKey(.bilibili, "9"), on = RoomStatus(key: official, state: .live, name: "官方")
+        #expect(CoStreams.party(one, own: [official: on], others: found).map(\.key.id) == ["9", "3", "2", "8"])
+        #expect(CoStreams.party(one, own: [:], others: found).map(\.key.id) == ["3", "2", "8"] && CoStreams.party(one, own: [official: on], others: []).isEmpty)
         #expect(CoStreams.events("ESL中国区挑战赛 S4") == ["ESL", "中国区挑战赛"] && CoStreams.events("2026王者荣耀世界冠军杯") == ["世界冠军杯"] && CoStreams.events("师徒杯S4") == ["师徒杯"])
         #expect(Matches.game(of: "2026英雄联盟手游超级联赛") == 28 && Matches.game(of: "2027KPL春季赛") == 3 && Matches.game(of: "师徒杯S4") == nil)
         #expect(CoStreams.has("NAVI vs TyLoo", "TYLOO") && !CoStreams.has("TETE", "TE") && !CoStreams.has("te", "TE"))

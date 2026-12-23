@@ -30,6 +30,8 @@ import SwiftUI
     private(set) var rooms: [WatchSession] = []
     /// Who is to be watched at once is being asked, starting with these.
     var picking: [Streamer]?
+    /// The other rooms of the match that is watched. They are offered along with those that are followed.
+    private(set) var pool: [RoomStatus] = []
     var showing = false { didSet { attend() } }
     /// The player is still in front, even while it is on its way out. Until it is gone it keeps the picture.
     private(set) var covered = false
@@ -65,6 +67,22 @@ import SwiftUI
         var start = rooms.isEmpty ? [session].compactMap { $0 } .filter { $0.key.platform.joins }.map(\.entry) : rooms.map(\.entry)
         if let streamer, !start.contains(where: { $0.id == streamer.id }), start.count < Mosaic.most { start.append(streamer) }
         picking = start
+    }
+
+    /// A match from several sides.
+    func gather(_ match: Match) {
+        let store = MatchStore.shared, party = store.party(match).map(\.streamer)
+        guard party.count > 1 else { return }
+        together(party)
+        pool = store.pool(match)
+        // The match's own picture is the one that is heard and large.
+        if let first = rooms.first { choose(first) }
+    }
+
+    /// One room of a match. More of it can join later.
+    func open(_ streamer: Streamer, of match: Match) {
+        open(streamer)
+        pool = MatchStore.shared.pool(match)
     }
 
     func together(_ list: [Streamer]) {
@@ -167,6 +185,7 @@ import SwiftUI
         scatter()
         session?.close()
         session = nil
+        pool = []
         showing = false
         small = false
     }

@@ -16,44 +16,38 @@ struct TogetherView: View {
     var body: some View {
         // Over the whole screen, like the player for one room.
         GeometryReader { outer in GeometryReader { box in
-            let size = box.size, edge = outer.safeAreaInsets, wide = size.width > size.height * 1.15
-            let chat = stage.session?.key.platform.hasChat == true && preferences.options.sideChat
-            let side = wide && chat && size.width > 640, panel = min(340, max(230, size.width * 0.28)), head: CGFloat = wide ? 0 : 56
-            let top = edge.top + head, height = size.height - top - (wide ? 0 : edge.bottom)
-            let area = CGSize(width: size.width - edge.leading - edge.trailing - (side ? panel + 12 : 0), height: chat && !wide ? height * 0.62 : height)
-            let main = preferences.options.mosaic == .main ? stage.rooms.firstIndex { $0 === stage.session } : nil
-            let places = Mosaic.places(stage.rooms.count, main: main, in: area), used = places.map(\.maxY).max() ?? 0
-            // Below the pictures there is the chat, or as much black as above them.
-            let drop = top + (chat && !wide ? 0 : (area.height - used) / 2)
+            let size = box.size, edge = outer.safeAreaInsets, broad = size.width > size.height * 1.15
+            let plan = plan(size, edge, box.fold, wide: broad), places = plan.places, wide = broad || plan.table
+            // On a table they lie below the bend and cover nothing.
+            let shown = controls || !wide || plan.table
             ZStack(alignment: .topLeading) {
                 (wide ? theme.stage : theme.background).contentShape(.rect).onTapGesture(perform: toggle)
                 ForEach(Array(stage.rooms.enumerated()), id: \.element.streamer.id) { index, room in
                     if places.indices.contains(index) {
                         let place = places[index]
-                        Tile(room: room, chief: room === stage.session, controls: controls || !wide) { if room.phase == .paused { stage.rooms.forEach { $0.resume() } } else if room === stage.session { toggle() } else { stage.choose(room); touch() } }
+                        Tile(room: room, chief: room === stage.session, controls: shown) { if room.phase == .paused { stage.rooms.forEach { $0.resume() } } else if room === stage.session { toggle() } else { stage.choose(room); touch() } }
                             .frame(width: place.width, height: place.height)
-                            .position(x: edge.leading + place.midX, y: drop + place.midY)
+                            .position(x: place.midX, y: place.midY)
                     }
                 }
-                if let session = stage.session, chat, side || !wide {
+                if let session = stage.session, let chat = plan.chat {
                     VStack(spacing: 0) {
                         speaker(session, dark: wide)
                         ChatPanel(session: session, overVideo: wide).id(session.streamer.id)
                     }
                     .background(wide ? theme.onStage.opacity(0.09) : theme.background).clipShape(.rect(cornerRadius: wide ? theme.panelRadius : 0))
-                    .frame(width: wide ? panel : size.width - edge.leading - edge.trailing, height: wide ? size.height - max(8, edge.top) - max(8, edge.bottom) : max(0, size.height - drop - used - 6 - edge.bottom))
-                    .offset(x: wide ? size.width - edge.trailing - panel - 6 : edge.leading, y: wide ? max(8, edge.top) : drop + used + 6)
+                    .frame(width: chat.width, height: chat.height).offset(x: chat.minX, y: chat.minY)
                     .transition(.opacity)
                 }
                 bar(wide: wide)
-                    .padding(.leading, edge.leading + 12).padding(.trailing, edge.trailing + 12 + (side ? panel + 6 : 0)).padding(.top, edge.top + 6)
+                    .frame(width: plan.bar.width).offset(x: plan.bar.minX, y: plan.bar.minY)
                     .foregroundStyle(wide ? theme.onStage : theme.text).environment(\.colorScheme, wide ? .dark : around)
-                    .opacity(controls || !wide ? 1 : 0).allowsHitTesting(controls || !wide).accessibilityHidden(!controls && wide)
+                    .opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
             }
             .animation(still ? nil : .spring(duration: 0.38, bounce: 0.12), value: places)
             .animation(still ? nil : .easeOut(duration: 0.2), value: controls)
             .onChange(of: size, initial: true) { roomy = min(size.width, size.height) > max(size.width, size.height) * 0.6 }
-            .statusBarHidden(wide).persistentSystemOverlays(wide && !controls ? .hidden : .automatic)
+            .statusBarHidden(wide && !plan.table).persistentSystemOverlays(wide && !controls ? .hidden : .automatic)
             .preferredColorScheme(wide ? .dark : around)
         }
         .edgeBack(close)
@@ -63,6 +57,36 @@ struct TogetherView: View {
         .onAppear(perform: touch)
         .onDisappear { hideTask?.cancel() }
         .joining(inside: true)
+    }
+
+    private struct Plan { var places: [CGRect], chat: CGRect?, bar: CGRect, table = false }
+
+    /// Where everything goes. Nothing lies across the bend of a phone that is half open.
+    private func plan(_ size: CGSize, _ edge: EdgeInsets, _ fold: CGRect?, wide: Bool) -> Plan {
+        let chat = stage.session?.key.platform.hasChat == true && preferences.options.sideChat, count = stage.rooms.count
+        let main = preferences.options.mosaic == .main ? stage.rooms.firstIndex { $0 === stage.session } : nil
+        let left = edge.leading, right = size.width - edge.trailing, width = right - left, end = size.height - edge.bottom
+        if let fold, fold.lies {
+            // The pictures stand, and what is touched lies: the buttons, then the chat or more pictures.
+            let below = fold.maxY + 60
+            let upper = CGRect(x: left, y: edge.top, width: width, height: fold.minY - edge.top), lower = CGRect(x: left, y: below, width: width, height: max(0, end - below))
+            return Plan(places: Mosaic.places(count, main: main, on: chat ? [upper] : [upper, lower]), chat: chat ? lower.insetBy(dx: 8, dy: 0) : nil,
+                        bar: CGRect(x: left + 12, y: fold.maxY + 8, width: width - 24, height: 44), table: true)
+        }
+        if let fold, fold.stands {
+            let one = CGRect(x: left, y: 0, width: fold.minX - left, height: size.height), two = CGRect(x: fold.maxX, y: 0, width: right - fold.maxX, height: size.height)
+            let top = max(8, edge.top)
+            return Plan(places: Mosaic.places(count, main: main, on: chat ? [one] : [one, two]), chat: chat ? CGRect(x: two.minX + 6, y: top, width: two.width - 12, height: size.height - top - max(8, edge.bottom)) : nil,
+                        bar: CGRect(x: left + 12, y: edge.top + 6, width: (chat ? one.width : width) - 24, height: 44))
+        }
+        let side = wide && chat && size.width > 640, panel = min(340, max(230, size.width * 0.28)), top = edge.top + (wide ? 0 : 56), height = size.height - top - (wide ? 0 : edge.bottom)
+        let area = CGSize(width: width - (side ? panel + 12 : 0), height: chat && !wide ? height * 0.62 : height)
+        let places = Mosaic.places(count, main: main, in: area), used = places.map(\.maxY).max() ?? 0
+        // Below the pictures there is the chat, or as much black as above them.
+        let drop = top + (chat && !wide ? 0 : (area.height - used) / 2), under = drop + used + 6
+        let box: CGRect? = side ? CGRect(x: right - panel - 6, y: max(8, edge.top), width: panel, height: size.height - max(8, edge.top) - max(8, edge.bottom))
+            : chat && !wide ? CGRect(x: left, y: under, width: width, height: max(0, end - under)) : nil
+        return Plan(places: places.map { $0.offsetBy(dx: left, dy: drop) }, chat: box, bar: CGRect(x: left + 12, y: edge.top + 6, width: width - 24 - (side ? panel + 6 : 0), height: 44))
     }
 
     private func bar(wide: Bool) -> some View {
@@ -213,15 +237,21 @@ private struct JoinView: View {
     /// Those it began with come first, followed or not.
     @State private var first: [Streamer] = []
     private let store = RoomStore.shared
+    /// The rooms of the match that is on.
+    private let pool = Stage.shared.pool
+    private var count: some View { Text("最多 \(Mosaic.most) 个，已选 \(chosen.count) 个") }
 
     var body: some View {
-        let others = store.live.filter { one in one.key?.platform.joins == true && !first.contains { $0.id == one.id } }
+        let match = pool.map(\.streamer).filter { one in !first.contains { $0.id == one.id } }
+        let others = store.live.filter { one in one.key?.platform.joins == true && !(first + match).contains { $0.id == one.id } }
         NavigationStack {
             List {
+                if !first.isEmpty { Section { ForEach(first) { row($0) } } header: { count } } else if !match.isEmpty { Section {} header: { count } }
+                if !match.isEmpty { Section("这场比赛") { ForEach(match) { row($0) } } }
                 Section {
-                    ForEach(first + others) { row($0) }
-                    if first.isEmpty, others.isEmpty { Text(store.refreshing ? "正在查询谁在播" : "关注的主播里，现在没有能同屏的直播").foregroundStyle(theme.quiet) }
-                } header: { Text("最多 \(Mosaic.most) 个，已选 \(chosen.count) 个") } footer: {
+                    ForEach(others) { row($0) }
+                    if first.isEmpty, match.isEmpty, others.isEmpty { Text(store.refreshing ? "正在查询谁在播" : "关注的主播里，现在没有能同屏的直播").foregroundStyle(theme.quiet) }
+                } header: { if !first.isEmpty || !match.isEmpty { Text("关注的主播") } else { count } } footer: {
                     Text("每个画面都有自己的弹幕和声音开关，可以同时听几个。点一个画面，聊天栏就换成它的。同时播几个更费流量和电，后加入的直播间会自动降一点画质。YouTube 和只能用官方网页播放的平台不能加入。")
                 }
             }
@@ -235,7 +265,7 @@ private struct JoinView: View {
     }
 
     private func row(_ one: Streamer) -> some View {
-        let on = chosen.contains { $0.id == one.id }, full = !on && chosen.count >= Mosaic.most, room = store.status[one.id]
+        let on = chosen.contains { $0.id == one.id }, full = !on && chosen.count >= Mosaic.most, room = store.status[one.id] ?? pool.first { $0.streamer.id == one.id }
         return Button { if on { chosen.removeAll { $0.id == one.id } } else if !full { chosen.append(one) } } label: {
             HStack(spacing: 12) {
                 Face(url: one.avatar ?? room?.avatar, name: one.name, size: 42)

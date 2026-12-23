@@ -113,6 +113,13 @@ import RadarKit
         if let rooms { others[match.id] = CoStreams.pick(rooms, for: match) } else if others[match.id] == nil, !Task.isCancelled { others[match.id] = [] }
     }
 
+    func party(_ match: Match) -> [RoomStatus] { CoStreams.party(match, own: own, others: others[match.id] ?? []) }
+
+    /// Every room of the match that can be one of several, the likely ones too.
+    func pool(_ match: Match) -> [RoomStatus] {
+        (match.rooms.compactMap { own[$0] }.filter { $0.state == .live } + (others[match.id] ?? []).map(\.room)).filter(\.key.platform.joins)
+    }
+
     private static func ask(_ rooms: [RoomKey]) async -> [RoomStatus] {
         await withTaskGroup(of: RoomStatus?.self) { group in
             for room in rooms { group.addTask { try? await Platforms.service(room.platform).statuses([room.id])[room.id]?.get() } }
@@ -121,6 +128,10 @@ import RadarKit
             return all
         }
     }
+}
+
+extension RoomStatus {
+    var streamer: Streamer { Streamer(key, name: name, avatar: avatar) }
 }
 
 private extension Result where Failure == any Error {
