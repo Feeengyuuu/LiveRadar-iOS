@@ -95,9 +95,9 @@ public enum HTTP {
     }
 }
 
-func md5(_ text: String) -> String {
-    Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-}
+func md5(_ text: String) -> String { md5(Array(text.utf8)) }
+func md5(_ bytes: [UInt8]) -> String { Insecure.MD5.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined() }
+func sha1(_ text: String) -> String { Insecure.SHA1.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 
 extension String {
     func firstMatch(_ pattern: String, group: Int = 1) -> String? {

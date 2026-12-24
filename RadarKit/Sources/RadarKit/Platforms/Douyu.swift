@@ -118,12 +118,12 @@ public struct Douyu: LivePlatform {
     public func chat(_ id: String) -> AsyncStream<ChatEvent> {
         SocketChat.stream {
             let real = try await room(id)["room_id"].string, shelf = await EmoteShelf.open(EmoteBook.bundled["douyu"] ?? [:]) { await EmoteBook.shared.douyuBook(real) }
-            let gifts = Shelf([Int: GiftInfo]()) { await GiftBook.shared.douyu(real) }
+            let gifts = Shelf.parts([Int: GiftInfo]()) { await GiftBook.shared.douyu(real, $0) }, early = EarlyGifts(gifts)
             gifts.want()
             return SocketPlan(
                 url: URL(string: "wss://danmuproxy.douyu.com:8506")!, headers: ["Origin": "https://www.douyu.com", "User-Agent": UserAgent.desktop],
                 hello: [.data(Self.packet("type@=loginreq/roomid@=\(real)/")), .data(Self.packet("type@=joingroup/rid@=\(real)/gid@=-9999/"))],
-                heartbeat: .data(Self.packet("type@=mrkl/")), every: 45, silence: 100, read: { try Self.read($0.bytes, shelf.book, gifts.value) })
+                heartbeat: .data(Self.packet("type@=mrkl/")), every: 45, silence: 100, read: { early.pass(try Self.read($0.bytes, shelf.book, gifts.value)) })
         }
     }
 
@@ -180,11 +180,11 @@ public struct Douyu: LivePlatform {
         var tribute = Tribute(.gift, name: name)
         tribute.count = max(number, Int(fields["hits"] ?? "") ?? 1)
         tribute.running = true
-        tribute.yuan = name.hasSuffix("荧光棒") ? 0 : info?.yuan.map { $0 * Double(tribute.count) }
-        tribute.picture = info?.picture
+        tribute.yuan = name.hasSuffix("荧光棒") ? 0 : nil
+        tribute.code = id
         tribute.avatar = face(fields["ic"])
         tribute.combo = "\(fields["uid"] ?? user)-\(id)"
-        return ChatMessage(kind: .gift, user: user, parts: [.text("赠送 \(number) 个\(name)")], badges: badges(fields), tribute: tribute)
+        return GiftBook.dress(ChatMessage(kind: .gift, user: user, parts: [.text("赠送 \(number) 个\(name)")], badges: badges(fields), tribute: tribute), book)
     }
 
     /// 高能弹幕: an ordinary comment inside an envelope that says what it cost and how long it stays.

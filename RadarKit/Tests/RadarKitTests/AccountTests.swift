@@ -52,6 +52,49 @@ import Testing
         await #expect(throws: LiveError.self) { try await AccountService.send("hi", to: RoomKey(.kick, "a")) }
     }
 
+    // MARK: sending
+
+    @Test func huyaWordsAndReplies() throws {
+        let me = Account(.huya, cookies: ["yyuid": "77", "udb_biztoken": "t", "guid": "g"])
+        let hello = try Tars.read(Huya.hello(77, me)), who = try Tars.read(hello[1].bytes)
+        #expect(hello[0].int == 10 && who[0].int == 77 && who[2].text == me.header && who[3].text == "g")
+        let sent = try Tars.read(Huya.words("你好", channel: 5, sub: 6, host: 7, me: 77, me)), whole = sent[1].bytes
+        #expect(sent[0].int == 3 && sent[6].text == md5(whole) && Array(whole.prefix(4)) == [0, 0, UInt8(whole.count >> 8), UInt8(whole.count & 255)])
+        let packet = try Tars.read(Array(whole.dropFirst(4)))
+        #expect(packet[5].text == "liveui" && packet[6].text == "sendMessage")
+        guard case .map(let parts) = try Tars.read(packet[7].bytes)[0] else { Issue.record("no map"); return }
+        let ask = try Tars.read(parts[0].1.bytes)[0]
+        #expect(ask[0][0].int == 77 && ask[1].int == 5 && ask[2].int == 6 && ask[3].text == "你好" && ask[8].int == 7 && ask[6][0].int == -1)
+
+        func verdict(_ code: Int64) -> [UInt8] { Tars.write([(0, .int(11)), (1, .bytes(Tars.write([(0, .int(code))])))]) }
+        #expect(try Huya.reply(verdict(0)) == .known && Huya.reply(verdict(2)) == .unknown)
+        func answer(_ code: Int64, _ note: String) -> [UInt8] {
+            let body = Tars.write([(0, .record([0: .int(code), 2: .text(note)]))])
+            let packet = Tars.write([(6, .text("sendMessage")), (7, .bytes(Tars.write([(0, .map([(.text("tRsp"), .bytes(body))]))])))])
+            return Tars.write([(0, .int(4)), (1, .bytes([0, 0, 0, 0] + packet))])
+        }
+        #expect(try Huya.reply(answer(0, "")) == .sent && Huya.reply(answer(905, "")) == .refused("虎牙要求先绑定手机号才能发弹幕") && Huya.reply(answer(3, "发得太快")) == .refused("发得太快"))
+        #expect(try Huya.reply(Tars.write([(0, .int(7))])) == .other)
+    }
+
+    @Test func youTubeDeskAndReplies() throws {
+        #expect(YouTube.proof("abc", at: 1) == "SAPISIDHASH 1_" + sha1("1 abc https://www.youtube.com"))
+        let start = #"{"INNERTUBE_API_KEY":"K","INNERTUBE_CLIENT_VERSION":"2.1","SESSION_INDEX":"1","LOGGED_IN":"#
+        let desk = try YouTube.desk(start + #"true} {"sendLiveChatMessageEndpoint":{"params":"Q2k%3D","clientIdPrefix":"x"}}"#)
+        #expect(desk.key == "K" && desk.version == "2.1" && desk.ticket == "Q2k%3D" && desk.seat == "1" && desk.channel == nil)
+        #expect(throws: LiveError.refused("登录已失效")) { try YouTube.desk(start + "false}") }
+        #expect(throws: LiveError.refused("这个聊天室现在不能发言：Subscribers-only mode")) { try YouTube.desk(start + #"true} {"liveChatRestrictedParticipationRenderer":{"message":{"runs":[{"text":"Subscribers-only mode"}]}}}"#) }
+        #expect(YouTube.refusal(try JSON(text: #"{"actions":[{"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"id":"a"}}}}]}"#)) == nil)
+        #expect(YouTube.refusal(try JSON(text: #"{"errorMessage":{"liveChatTextActionsErrorMessageRenderer":{"errorText":{"runs":[{"text":"Slow mode"}]}}}}"#)) == "Slow mode")
+        #expect(YouTube.refusal(try JSON(text: "{}")) != nil)
+    }
+
+    @Test func everyPlatformKnowsWhereToWrite() {
+        #expect(Platform.allCases.allSatisfy { !($0.canSend && $0.writesOnSite) })
+        #expect(Platform.douyu.page(of: "57321")?.absoluteString == "https://www.douyu.com/57321")
+        #expect(Platform.tiktok.page(of: "abc")?.absoluteString == "https://www.tiktok.com/@abc/live" && Platform.douyin.page(of: "a/../b")?.path() == "/a%2F%2E%2E%2Fb")
+    }
+
     @Test func visitorCookiesAreNotSentTwice() {
         let account = Account(.bilibili, cookies: ["buvid3": "mine", "SESSDATA": "s"])
         #expect(account.header(besides: "buvid3=visitor; b_nut=1") == "SESSDATA=s")

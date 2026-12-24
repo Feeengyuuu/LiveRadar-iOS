@@ -10,6 +10,8 @@ import WebKit
     enum Phase: Equatable {
         case loading, playing, stalled, paused
         case retrying(Int)
+        /// The phone has no network.
+        case waiting
         case offline
         case failed(String)
     }
@@ -48,11 +50,13 @@ import WebKit
     /// Someone can read the captions, in the full player or in the corner. Listening for nobody would only cost power.
     var watched = false { didSet { if watched != oldValue { watched ? follow() : captions.stop() } } }
     var failed: Bool { if case .failed = phase { true } else { false } }
+    /// It goes on looking by itself, so that nobody has to ask again.
+    var expects: Bool { phase == .offline || (failed && phase != .failed(Self.unknown)) }
+    private static let unknown = "找不到这个直播间"
     /// The page of YouTube's player, kept so that it goes on when it changes places.
     @ObservationIgnored var page: WKWebView?
     @ObservationIgnored var pageURL: URL?
     private(set) var canPiP = false
-    private(set) var sleepAt: Date?
     /// Of several rooms on the screen this is the one that was picked: its chat is shown, and it is the one that counts as watched.
     var chief = true {
         didSet {
@@ -96,10 +100,11 @@ import WebKit
     @ObservationIgnored private var hls: HLSEngine?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var chatTask: Task<Void, Never>?
-    @ObservationIgnored private var sleepTask: Task<Void, Never>?
     @ObservationIgnored private var fresh: [ChatMessage] = []
     @ObservationIgnored private var flush: Task<Void, Never>?
     @ObservationIgnored private var attempts = 0
+    /// How often it has looked whether the room is back.
+    @ObservationIgnored private var looks = 0
     @ObservationIgnored private var steadyTask: Task<Void, Never>?
     @ObservationIgnored private var chosen: String?
     @ObservationIgnored private var notes: [any NSObjectProtocol] = []
@@ -152,6 +157,7 @@ import WebKit
         openChat()
         lookUp()
         #if DEBUG
+        rehearse()
         // `-tributes YES` plays made-up gifts and paid words of this platform.
         if UserDefaults.standard.bool(forKey: "tributes") {
             Task { [weak self, key] in
@@ -181,7 +187,6 @@ import WebKit
         WatchKeeper.shared.follow(self, playing: false)
         work?.cancel()
         chatTask?.cancel()
-        sleepTask?.cancel()
         steadyTask?.cancel()
         flush?.cancel()
         captions.stop()
@@ -219,6 +224,7 @@ import WebKit
             // Unplugged headphones: stop rather than play aloud.
             if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
         }
+        on(.networkChanged) { [weak self] _ in self?.networkChanged() }
         on(UIApplication.didEnterBackgroundNotification) { [weak self] _ in self?.background(true) }
         on(UIApplication.willEnterForegroundNotification) { [weak self] _ in self?.background(false) }
         let remote = MPRemoteCommandCenter.shared()
@@ -279,6 +285,7 @@ import WebKit
 
     func reload() {
         attempts = 0
+        looks = 0
         load()
     }
 
@@ -342,22 +349,34 @@ import WebKit
         if attempts == 0 { phase = .loading }
         work = Task {
             do {
-                let ready = try await Platforms.service(key.platform).playback(key.id, prefer: chosen, maxRank: maxRank)
+                let ready = try await ask()
                 try Task.checkCancellation()
-                qualities = ready.qualities
-                quality = ready.current
-                sources = ready.sources
-                guard !sources.isEmpty else { throw LiveError.offline }
-                // Later attempts begin on another line.
-                play(attempts % sources.count)
+                begin(ready)
             } catch LiveError.offline {
                 if !Task.isCancelled { over() }
             } catch LiveError.notFound {
-                if !Task.isCancelled { phase = .failed("找不到这个直播间") }
+                if !Task.isCancelled { phase = .failed(Self.unknown) }
             } catch {
                 if !Task.isCancelled { retry(error.localizedDescription) }
             }
         }
+    }
+
+    private func ask() async throws -> Playback {
+        #if DEBUG
+        if let cut { throw cut }
+        #endif
+        let ready = try await Platforms.service(key.platform).playback(key.id, prefer: chosen, maxRank: maxRank)
+        guard !ready.sources.isEmpty else { throw LiveError.offline }
+        return ready
+    }
+
+    private func begin(_ ready: Playback) {
+        qualities = ready.qualities
+        quality = ready.current
+        sources = ready.sources
+        // Later attempts begin on another line.
+        play(attempts % sources.count)
     }
 
     private func over() {
@@ -366,7 +385,75 @@ import WebKit
         captions.stop()
         phase = .offline
         nowPlaying()
+        lookOut()
     }
+
+    // MARK: coming back
+
+    /// Nothing plays and no attempt is under way: looks now and then, ever more rarely, and goes on by itself once the room is back.
+    /// What is on the screen stays until then.
+    private func lookOut() {
+        work?.cancel()
+        work = Task {
+            while !Task.isCancelled {
+                looks += 1
+                try? await Task.sleep(for: .seconds(min(60, 10 * looks)))
+                if Task.isCancelled { return }
+                if phase == .offline, await !onAir() { continue }
+                do {
+                    let ready = try await ask()
+                    if Task.isCancelled { return }
+                    log("back")
+                    if phase == .offline { attempts = 0; phase = .loading }
+                    claimSound()
+                    return begin(ready)
+                } catch LiveError.offline {
+                    // The connection is there again, but the streamer has left meanwhile.
+                    if !Task.isCancelled, phase != .offline { return over() }
+                } catch {}
+            }
+        }
+    }
+
+    /// Asking this is lighter than asking for the stream.
+    private func onAir() async -> Bool {
+        #if DEBUG
+        if cut != nil { return false }
+        #endif
+        guard case .success(let found) = await Platforms.service(key.platform).statuses([key.id])[key.id] else { return false }
+        if info != nil { info = found }
+        return found.state == .live
+    }
+
+    private func networkChanged() {
+        guard !closed else { return }
+        let online = Preferences.shared.online
+        log(online ? "network back" : "network gone")
+        switch phase {
+        case .playing, .paused, .offline: break
+        case .loading, .stalled, .retrying, .waiting, .failed: if online { reload() } else if !failed { phase = .waiting }
+        }
+    }
+
+    #if DEBUG
+    @ObservationIgnored private var cut: (any Error)?
+    /// `-rehearse "outage|8|25"` takes the network away from the 8th to the 25th second, `offair` the streamer, and `fault` only the platform's answers.
+    private func rehearse() {
+        guard let part = UserDefaults.standard.string(forKey: "rehearse")?.split(separator: "|").map(String.init), part.count == 3, let from = Double(part[1]), let to = Double(part[2]) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(from))
+            guard let self, !closed else { return }
+            cut = part[0] == "offair" ? LiveError.offline : URLError(.notConnectedToInternet)
+            if part[0] == "outage" { Preferences.shared.pretend(online: false) }
+            flv?.close()
+            hls?.stop()
+            retry("测试中断")
+            try? await Task.sleep(for: .seconds(to - from))
+            cut = nil
+            if part[0] == "outage" { Preferences.shared.pretend(online: true) }
+        }
+    }
+    #endif
 
     private func play(_ index: Int) {
         guard !closed else { return }
@@ -471,9 +558,9 @@ import WebKit
             steadyTask = Task {
                 // Sound alone does not make a line good.
                 repeat { try? await Task.sleep(for: .seconds(20)) } while stats.repairing && !Task.isCancelled
-                if !Task.isCancelled { attempts = 0 }
+                if !Task.isCancelled { attempts = 0; looks = 0 }
             }
-        case .stalled: phase = .stalled
+        case .stalled: phase = Preferences.shared.online ? .stalled : .waiting
         case .ended(let why): retry(why)
         }
     }
@@ -487,10 +574,15 @@ import WebKit
     private func retry(_ why: String) {
         log("ended: \(why)")
         steadyTask?.cancel()
+        // Without a network attempts are not worth counting. It goes on when the system reports one.
+        guard Preferences.shared.online else {
+            phase = .waiting
+            return lookOut()
+        }
         attempts += 1
         guard attempts <= 8 else {
             phase = .failed(why)
-            return
+            return lookOut()
         }
         phase = .retrying(attempts)
         work?.cancel()
@@ -667,19 +759,6 @@ import WebKit
     private func trim() { if !reading, messages.count > Self.keep + 60 { messages.removeFirst(messages.count - Self.keep) } }
 
     // MARK: extras
-
-    func sleep(after minutes: Int?) {
-        sleepTask?.cancel()
-        sleepAt = minutes.map { .now.addingTimeInterval(Double($0) * 60) }
-        guard let minutes else { return }
-        sleepTask = Task {
-            try? await Task.sleep(for: .seconds(Double(minutes) * 60))
-            guard !Task.isCancelled else { return }
-            sleepAt = nil
-            pause()
-            Stage.shared.rooms.forEach { $0.pause() }
-        }
-    }
 
     private func lend(_ on: Bool) {
         lent = on

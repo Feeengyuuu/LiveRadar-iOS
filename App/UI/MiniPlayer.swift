@@ -98,8 +98,9 @@ struct MiniPlayer: View {
     @ViewBuilder private var state: some View {
         switch session.phase {
         case .loading, .stalled, .retrying: ProgressView().tint(theme.onStage)
+        case .waiting: Text("没有网络").font(theme.small.weight(.semibold)).padding(8).background(theme.scrim, in: .capsule)
         case .offline: Text("主播下播了").font(theme.small.weight(.semibold)).padding(8).background(theme.scrim, in: .capsule)
-        case .failed: Text("连接断开，点开重试").font(theme.small.weight(.semibold)).padding(8).background(theme.scrim, in: .capsule)
+        case .failed: Text(session.expects ? "连接断开，正在重试" : "找不到直播间").font(theme.small.weight(.semibold)).padding(8).background(theme.scrim, in: .capsule)
         case .playing, .paused: EmptyView()
         }
     }

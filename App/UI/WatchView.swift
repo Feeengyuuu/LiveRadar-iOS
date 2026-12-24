@@ -20,6 +20,8 @@ struct WatchView: View {
     @State private var levels = Levels()
     /// Kept here because turning the phone replaces the chat, and with it anything it had opened.
     @State private var signingIn: Platform?
+    /// The room on the platform's own site, opened to write there.
+    @State private var visiting = false
     @State private var pinch: CGFloat = 1
     /// The flying comment that was touched.
     @State private var touched: Touched?
@@ -76,13 +78,13 @@ struct WatchView: View {
                         bottomRow(full: false, always: false, desk: true).sealed
                         ChatPanel(session: session, overVideo: true).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped()
                     }
-                    .foregroundStyle(theme.onStage).padding(.top, 8).padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
+                    .foregroundStyle(theme.onStage).padding(.top, 8).padding(.bottom, edge.bottom + (session.key.platform.takesWords ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
                     .background(theme.stage)
                     .environment(\.colorScheme, .dark).sealed
                 } else if !wide {
                     // The keyboard covers this. The newest comments are only moved up in front of it, nothing is laid out anew.
                     VStack(spacing: 0) { header.zIndex(1); ChatPanel(session: session).scrollDismissesKeyboard(.immediately).offset(y: edge.bottom - lift).clipped() }
-                        .padding(.bottom, edge.bottom + (session.key.platform.canSend ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
+                        .padding(.bottom, edge.bottom + (session.key.platform.takesWords ? foot : 0)).padding(.leading, edge.leading).padding(.trailing, edge.trailing)
                         .background(theme.background).sealed.transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if side {
                     ChatPanel(session: session, overVideo: true).scrollDismissesKeyboard(.immediately)
@@ -97,7 +99,7 @@ struct WatchView: View {
             .transaction(value: Shape(table: table, screen: size.width + size.height)) { $0.animation = nil }
             .background { wide || table ? theme.stage : theme.background }
             // One field for every layout, always there: turning the phone keeps what is written, and it can take the keyboard at once.
-            .overlay(alignment: .bottom) { if session.key.platform.canSend { field(wide: wide, desk: desk).padding(.leading, edge.leading).padding(.trailing, edge.trailing).offset(y: -lift) } }
+            .overlay(alignment: .bottom) { if session.key.platform.takesWords { field(wide: wide, desk: desk).padding(.leading, edge.leading).padding(.trailing, edge.trailing).offset(y: -lift) } }
             .animation(still ? nil : Self.ride, value: lift)
             .sealed
             .overlay(alignment: wide ? .trailing : .bottom) {
@@ -159,6 +161,15 @@ struct WatchView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: preferences.options.scale)
         .sensoryFeedback(.impact(weight: .light), trigger: session.phase == .paused)
         .sheet(item: $signingIn) { SignInView(platform: $0) }
+        .onChange(of: session.desk.visiting) {
+            guard session.desk.visiting else { return }
+            session.desk.visiting = false
+            // Where the picture is a page itself, that page is the one to write on.
+            if session.key.platform.isOfficialPage { site = true } else { visiting = true }
+        }
+        .sheet(isPresented: $visiting, onDismiss: { Task { await AccountStore.shared.adopt() } }) {
+            if let page = session.key.platform.page(of: session.key.id) { SiteView(platform: session.key.platform, url: page, writing: true) }
+        }
     }
 
     private func field(wide: Bool, desk: Bool) -> some View {
@@ -174,7 +185,7 @@ struct WatchView: View {
 
     private func write() {
         let platform = session.key.platform
-        if Composer.ready(platform) { session.desk.typing = true } else { signingIn = platform }
+        if platform.writesOnSite, Composer.onSite(platform) { session.desk.visiting = true } else if Composer.ready(platform) { session.desk.typing = true } else { signingIn = platform }
     }
 
     private func stopWriting() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
@@ -203,6 +214,7 @@ struct WatchView: View {
                         round(.back, "返回", close).floatingControls()
                         if full, session.key.platform.hasChat { round(.sideChat, preferences.options.sideChat ? "收起聊天" : "显示聊天") { preferences.options.sideChat.toggle() }.floatingControls() }
                         Spacer()
+                        if Stage.shared.sleepAt != nil { SleepMenu() }
                         // For whatever the page wants from the person: signing in, a check, its own chat.
                         if session.key.platform.isOfficialPage { round(.site, "打开官方网页") { site = true }.floatingControls() }
                     }
@@ -275,6 +287,7 @@ struct WatchView: View {
         case .loading: ProgressView().controlSize(.large).tint(theme.onStage)
         case .stalled: Late { status("正在缓冲", spinning: true) }
         case .retrying(let count): status(count == 1 ? "正在重新连接" : "第 \(count) 次重新连接", spinning: true)
+        case .waiting: status("没有网络，恢复后接着播", spinning: true)
         case .offline: ending("主播没有开播", Icon.offline)
         case .failed(let why): ending(why, Icon.warning)
         case .playing, .paused: EmptyView()
@@ -290,9 +303,12 @@ struct WatchView: View {
         VStack(spacing: 12) {
             icon.image.font(.title)
             Text(text).font(theme.body).multilineTextAlignment(.center)
+            if session.expects { Text(session.phase == .offline ? "开播后会自动播放" : "会继续自动重试").font(theme.small).opacity(0.75) }
             Button("重试") { session.reload() }.buttonStyle(.bordered).tint(theme.onStage)
         }
-        .foregroundStyle(theme.onStage).padding(24)
+        .foregroundStyle(theme.onStage).padding(.horizontal, 24).padding(.vertical, 16)
+        // The comments go on flying behind it.
+        .background(theme.scrim, in: .rect(cornerRadius: 18)).padding(8)
     }
 
     // MARK: controls
@@ -338,14 +354,14 @@ struct WatchView: View {
             Spacer(minLength: 0)
             if !over { round(.mini, "缩成小窗") { if !roomy { turn(false) }; Stage.shared.shrink() } }
             if session.key.platform.joins { round(.together, "同屏观看") { Stage.shared.pick() } }
-            sleepMenu
+            SleepMenu()
             if desk { followButton }
         }
         .padding(.horizontal, desk ? 12 : 0)
     }
 
     private func bottomRow(full: Bool, always: Bool, desk: Bool) -> some View {
-        let writes = full && session.key.platform.canSend
+        let writes = full && session.key.platform.takesWords
         return Group {
             if full {
                 // A row that is too long would make the picture wider than the screen. The outer screen of a folding phone needs two.
@@ -444,22 +460,6 @@ struct WatchView: View {
     private var scaleMenu: some View {
         Menu { Picker("画面比例", selection: $preferences.options.scale) { ForEach(VideoScale.allCases) { Text($0.rawValue).tag($0) } } } label: { pill(preferences.options.scale.rawValue.replacingOccurrences(of: "屏幕", with: "")) }
         .accessibilityLabel("画面比例")
-    }
-
-    private var sleepMenu: some View {
-        Menu {
-            Section("定时关闭") {
-                ForEach([15, 30, 60, 90], id: \.self) { minutes in Button("\(minutes) 分钟后") { session.sleep(after: minutes) } }
-                if session.sleepAt != nil { Button("取消定时", role: .destructive) { session.sleep(after: nil) } }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Icon.sleep.image.font(.system(size: 17, weight: .semibold))
-                if let end = session.sleepAt { Text(end, style: .timer).font(theme.number).fixedSize() }
-            }
-            .padding(.horizontal, session.sleepAt == nil ? 0 : 12).frame(minWidth: 44, minHeight: 44)
-        }
-        .floatingControls().accessibilityLabel("定时关闭")
     }
 
     private func pill(_ text: String) -> some View {
@@ -618,5 +618,30 @@ private struct Late<Content: View>: View {
     var body: some View {
         ZStack { if shown { content.transition(.opacity) } }
             .task { try? await Task.sleep(for: .milliseconds(500)); withAnimation(.easeOut(duration: 0.2)) { shown = true } }
+    }
+}
+
+/// Stops whatever plays after a while, in one room or in several.
+struct SleepMenu: View {
+    @Environment(\.theme) private var theme
+    /// Shows what is left. Without room for that the menu tells when it ends.
+    var counts = true
+    private let stage = Stage.shared
+
+    var body: some View {
+        let end = stage.sleepAt, shown = counts ? end : nil
+        Menu {
+            Section(end.map { "\($0.formatted(date: .omitted, time: .shortened)) 关闭" } ?? "定时关闭") {
+                ForEach([15, 30, 60, 90], id: \.self) { minutes in Button("\(minutes) 分钟后") { stage.sleep(after: Double(minutes)) } }
+                if end != nil { Button("取消定时", role: .destructive) { stage.sleep(after: nil) } }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Icon.sleep.image.font(.system(size: 17, weight: .semibold)).foregroundStyle(end != nil && shown == nil ? AnyShapeStyle(theme.live) : AnyShapeStyle(.foreground))
+                if let shown { Text(shown, style: .timer).font(theme.number).fixedSize() }
+            }
+            .padding(.horizontal, shown == nil ? 0 : 12).frame(minWidth: 44, minHeight: 44)
+        }
+        .floatingControls().accessibilityLabel("定时关闭").accessibilityValue(end.map { "\($0.formatted(date: .omitted, time: .shortened)) 关闭" } ?? "")
     }
 }

@@ -49,6 +49,8 @@ enum ChatDeed: String, CaseIterable, Identifiable {
     var word = ""
     var signIn: Platform?
     var settings = false
+    /// The platform's own page is to be opened, to write there.
+    var visiting = false
     /// Someone wants to write: the field takes the keyboard as soon as it is there.
     var typing = false
     private(set) var note: Note?

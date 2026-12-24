@@ -100,11 +100,12 @@ public extension Platform {
         switch self {
         case .bilibili: "原画画质、完整昵称、发弹幕、导入关注"
         case .twitch: "发弹幕、导入关注，订阅的频道按订阅权益播放"
-        case .douyu: "按账号权限取更高画质"
+        case .douyu: "按账号权限取更高画质，在官网页面里发弹幕"
         case .kick: "发弹幕"
-        case .youtube: "官方播放器使用你的账号"
-        case .douyin: "用你的账号取流"
-        case .huya, .acfun: "目前登录后没有额外效果，不登录也能看高画质"
+        case .youtube: "发弹幕，官方播放器使用你的账号"
+        case .douyin: "用你的账号取流，在官网页面里发弹幕"
+        case .huya: "发弹幕"
+        case .acfun: "目前登录后没有额外效果，不登录也能看高画质"
         case .yy: "目前登录后没有额外效果，不登录也能看"
         case .kuaishou: "房间页经常要求登录后才能看"
         case .tiktok: "不登录只能试看一小会儿"
@@ -115,7 +116,7 @@ public extension Platform {
         case .espn: "登录后在官网里看，需要你自己的订阅"
         }
     }
-    var canSend: Bool { [.bilibili, .twitch, .kick].contains(self) }
+    var canSend: Bool { [.bilibili, .twitch, .kick, .huya, .youtube].contains(self) }
     var canImport: Bool { [.bilibili, .twitch].contains(self) }
 }
 
@@ -215,6 +216,8 @@ public enum AccountService {
         case .bilibili: try await Bilibili.shared.send(text, room: room.id, account)
         case .twitch: try await TwitchSender.send(text, channel: Twitch.login(room.id), account)
         case .kick: try await Kick.shared.send(text, room: room.id, account)
+        case .huya: try await Huya.shared.send(text, room: room.id, account)
+        case .youtube: try await YouTube.shared.send(text, room: room.id, account)
         default: throw LiveError.unsupported("这个平台还不能发弹幕")
         }
     }

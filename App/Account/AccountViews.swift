@@ -303,11 +303,18 @@ struct Composer: View {
         #endif
     }
 
+    /// Whether the platform's page can be opened for writing. A page that is shown in full can ask for the sign-in itself.
+    static func onSite(_ platform: Platform) -> Bool { platform.chatColumn == nil || ready(platform) }
     static func ready(_ platform: Platform) -> Bool { trial || AccountStore.shared.accounts[platform] != nil && !AccountStore.shared.expired.contains(platform) }
 
     var body: some View {
         let platform = session.key.platform, ready = Self.ready(platform)
-        if platform.canSend {
+        if platform.writesOnSite {
+            Button { if Self.onSite(platform) { session.desk.visiting = true } else { signingIn = platform } } label: {
+                Label(Self.onSite(platform) ? "去\(platform.name)官网发弹幕" : "登录\(platform.name)后发弹幕", systemImage: Icon.site.rawValue).font(theme.body).foregroundStyle(theme.quiet).frame(maxWidth: .infinity, minHeight: 40).background(.fill.tertiary, in: .capsule)
+            }
+            .buttonStyle(PressStyle()).padding(.horizontal, 12).padding(.vertical, 7)
+        } else if platform.canSend {
             VStack(alignment: .leading, spacing: 4) {
                 if let problem { Text(problem).font(theme.small).foregroundStyle(theme.live).padding(.horizontal, 6) }
                 if ready {

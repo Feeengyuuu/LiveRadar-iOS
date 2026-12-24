@@ -4,7 +4,7 @@ public struct Huya: LivePlatform {
     public static let shared = Huya()
     public let platform = Platform.huya
 
-    private func room(_ id: String) async throws -> JSON {
+    func room(_ id: String) async throws -> JSON {
         let answer = try await HTTP.json("https://mp.huya.com/cache.php", query: [("m", "Live"), ("do", "profileRoom"), ("roomid", id), ("showSecret", "1")],
                                          agent: UserAgent.phone)
         guard answer["status"].int == 200, !answer["data"]["profileInfo"]["nick"].string.isEmpty else { throw LiveError.notFound }
@@ -96,14 +96,14 @@ public struct Huya: LivePlatform {
             guard channel > 0 else { throw LiveError.offline }
             let join = Tars.write([(0, .int(Int64(user))), (1, .int(1)), (2, .text("")), (3, .text("")), (4, .int(Int64(channel))),
                                    (5, .int(Int64(sub))), (6, .int(0)), (7, .int(0))])
-            let host = room["profileInfo"]["uid"].int ?? user, gifts = Shelf([Int: GiftInfo]()) { await GiftBook.shared.huya() }
+            let host = room["profileInfo"]["uid"].int ?? user, gifts = Shelf([Int: GiftInfo]()) { await GiftBook.shared.huya() }, early = EarlyGifts(gifts)
             gifts.want()
             // Gifts and paid words are only sent to those who also join these two groups.
             let groups = Tars.write([(0, .list([.text("live:\(host)"), .text("chat:\(host)")])), (1, .text(""))])
             return SocketPlan(url: URL(string: "wss://cdnws.api.huya.com")!,
                               hello: [.data(Tars.write([(0, .int(1)), (1, .bytes(join))])), .data(Tars.write([(0, .int(16)), (1, .bytes(groups))]))],
                               heartbeat: .data([UInt8](Data(base64Encoded: "ABQdAAwsNgBM")!)), every: 60, silence: 150, plain: true,
-                              read: { try Self.read($0.bytes, gifts.value) })
+                              read: { early.pass(try Self.read($0.bytes, gifts.value)) })
         }
     }
 
@@ -159,11 +159,11 @@ public struct Huya: LivePlatform {
         var tribute = Tribute(.gift, name: name)
         tribute.count = number * max(1, body[9].int)
         tribute.running = true
-        tribute.yuan = id == 4 ? 0 : info?.yuan.map { $0 * Double(tribute.count) }
-        tribute.picture = info?.picture
+        tribute.yuan = id == 4 ? 0 : nil
+        tribute.code = id
         tribute.avatar = JSON(body[14].text).url
         tribute.combo = "\(body[4].int)-\(id)-\(number)"
-        return ChatMessage(kind: .gift, user: user, parts: [.text("送出 \(number) 个\(name)")], tribute: tribute)
+        return GiftBook.dress(ChatMessage(kind: .gift, user: user, parts: [.text("送出 \(number) 个\(name)")], tribute: tribute), book)
     }
 
     /// 金话筒: words that stay up for a minute.

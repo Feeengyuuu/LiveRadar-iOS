@@ -39,6 +39,8 @@ public struct Tribute: Hashable, Sendable {
     /// The platform's own step, where it has steps: 1 to 3 for a guard, 1000 to 3000 for a subscription.
     public var tier = 0
     public var picture: URL?
+    /// The same picture moving, where the platform has one.
+    public var motion: URL?
     public var avatar: URL?
     /// How long the platform keeps it up.
     public var seconds = 0
@@ -48,6 +50,8 @@ public struct Tribute: Hashable, Sendable {
     public var combo: String?
     /// Each message of a run says how many there are by now. Otherwise each adds its own.
     public var running = false
+    /// The platform's own number for a gift.
+    var code: Int?
 
     public init(_ kind: Kind, name: String) { (self.kind, self.name) = (kind, name) }
 

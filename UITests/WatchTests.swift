@@ -545,6 +545,53 @@ final class WatchTests: XCTestCase {
         keep("typing sideways")
     }
 
+    /// Douyu and Douyin take comments only from their own page, so the room opens there, and the picture goes on when it is closed.
+    func testWritesOnSite() {
+        launch("-open", room, "-typing", "YES")
+        let field = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '去' AND label ENDSWITH '官网发弹幕'")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        sleep(5)
+        keep("upright")
+        field.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 15))
+        sleep(12)
+        keep("chat of the page")
+        button("整个页面").tap()
+        sleep(2)
+        keep("whole page")
+        // A panel that is put away has a button of that name, too.
+        app.buttons.matching(identifier: "完成").allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 5))
+        lay(.landscapeLeft)
+        defer { lay(.portrait) }
+        sleep(3)
+        if !button("写弹幕").exists { touchPicture(); sleep(1) }
+        keep("wide")
+        press("写弹幕")
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 15))
+    }
+
+    /// The page's own sign-in would not be seen beside its chat, so asking for it opens the app's. Nothing is entered.
+    func testSiteAsksForSignIn() {
+        launch("-open", room, "-typing", "YES")
+        let field = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '去' AND label ENDSWITH '官网发弹幕'")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 15))
+        sleep(12)
+        let ask = page.descendants(matching: .any).matching(NSPredicate(format: "label == '登录'")).allElementsBoundByIndex.last { $0.isHittable }
+        XCTAssertNotNil(ask)
+        ask?.tap()
+        XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH '登录'")).firstMatch.waitForExistence(timeout: 5))
+        sleep(6)
+        keep("sign-in")
+        button("取消").tap()
+        XCTAssertTrue(button("整个页面").waitForExistence(timeout: 5))
+        sleep(8)
+        keep("back in the chat")
+    }
+
     /// Two side by side on a narrow screen and three on a wide one, all of one size, however many are live.
     func testCardsShareTheRow() {
         defer { lay(.portrait) }
@@ -1419,6 +1466,67 @@ final class WatchTests: XCTestCase {
         sleep(2)
         keep("corner")
         app.buttons["关闭小窗"].firstMatch.tap()
+    }
+
+    /// Plays, breaks off, says why and plays again without a touch.
+    private func comesBack(_ rehearsal: String, says words: String, within seconds: Double, back: Double) {
+        launch("-open", room, "-hold", "YES", "-rehearse", rehearsal)
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 12), "it plays at first")
+        XCTAssertTrue(app.staticTexts[words].firstMatch.waitForExistence(timeout: seconds))
+        keep("gone")
+        XCTAssertFalse(button("暂停").exists)
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: back), "it plays again by itself")
+        XCTAssertFalse(app.staticTexts[words].exists)
+        sleep(4)
+        XCTAssertTrue(button("暂停").exists)
+        keep("back")
+    }
+    func testComesBackAfterOutage() { comesBack("outage|14|26", says: "没有网络，恢复后接着播", within: 20, back: 25) }
+    func testComesBackOnAir() { comesBack("offair|14|32", says: "开播后会自动播放", within: 20, back: 60) }
+    func testComesBackAfterFault() { comesBack("fault|14|62", says: "会继续自动重试", within: 70, back: 60) }
+
+    /// The sleep timer belongs to the app: it outlives the room it was set in, and stops all that play at once.
+    func testSleepTimer() {
+        launch("-open", room, "-hold", "YES")
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 15))
+        press("定时关闭")
+        let item = app.buttons["30 分钟后"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.tap()
+        sleep(1)
+        func set() -> Bool { (button("定时关闭").value as? String)?.contains("关闭") == true }
+        XCTAssertTrue(set())
+        press("同屏观看")
+        let rows = app.buttons.matching(identifier: "join")
+        XCTAssertTrue(rows.element(boundBy: 2).waitForExistence(timeout: 30))
+        rows.element(boundBy: 1).tap()
+        rows.element(boundBy: 2).tap()
+        button("开始").tap()
+        let tiles = app.buttons.matching(identifier: "tile")
+        XCTAssertTrue(tiles.element(boundBy: 2).waitForExistence(timeout: 10))
+        sleep(6)
+        XCTAssertTrue(set(), "it is shown with several rooms too")
+        keep("several")
+        button(tiles.matching(NSPredicate(format: "isSelected == YES")).firstMatch.label + "的更多操作").tap()
+        let out = app.buttons["移出同屏"].firstMatch
+        XCTAssertTrue(out.waitForExistence(timeout: 4))
+        out.tap()
+        sleep(2)
+        XCTAssertEqual(tiles.count, 2)
+        XCTAssertTrue(set(), "the room it was set in is gone, the timer is not")
+        keep("without the first")
+    }
+
+    func testSleepStopsAll() {
+        let other = ProcessInfo.processInfo.environment["OTHER"] ?? "twitch|jinnytty"
+        launch("-together", room + "," + other, "-hold", "YES", "-sleep", "0.5")
+        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: 1).waitForExistence(timeout: 10))
+        sleep(12)
+        keep("before")
+        XCTAssertTrue((button("定时关闭").value as? String)?.contains("关闭") == true)
+        sleep(24)
+        keep("stopped")
+        XCTAssertFalse((button("定时关闭").value as? String)?.contains("关闭") == true, "it has run out")
     }
 
     /// Every picture has captions of its own, and one alone can do without.

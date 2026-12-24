@@ -118,6 +118,7 @@ struct TogetherView: View {
                 }
                 .buttonStyle(PressStyle(scale: 0.88)).floatingControls()
             }
+            SleepMenu(counts: words)
             if stage.session?.key.platform.hasChat == true { round(.sideChat, preferences.options.sideChat ? "收起聊天" : "显示聊天") { preferences.options.sideChat.toggle(); touch() } }
         }
     }
@@ -203,7 +204,7 @@ private struct Tile: View {
                     .padding(.horizontal, 8).padding(.vertical, 4).background(.black.opacity(0.55), in: .capsule).allowsHitTesting(false).accessibilityHidden(true)
                     Spacer(minLength: 0)
                     // A small one has no room for it. Picked, it is large.
-                    if controls, width > 170 { menu.transition(.opacity) }
+                    if controls, width > 170 { TileMenu(room: room).transition(.opacity) }
                 }
                 .frame(height: 44)
             }
@@ -232,7 +233,31 @@ private struct Tile: View {
         }
     }
 
-    private var menu: some View {
+    /// As large as fits the picture.
+    private func danmaku(_ width: CGFloat) -> DanmakuOptions {
+        var options = Preferences.shared.options.danmaku
+        options.size = max(11, min(options.size, options.size * width / 640))
+        return options
+    }
+
+    @ViewBuilder private var state: some View {
+        switch room.phase {
+        case .loading, .stalled, .retrying: ProgressView().tint(theme.onStage)
+        case .paused: Icon.play.image.font(.system(size: 24, weight: .semibold)).padding(16).background(.black.opacity(0.5), in: .circle)
+        case .waiting: note("没有网络")
+        case .offline: note("主播下播了")
+        case .failed(let why): note(why)
+        case .playing: EmptyView()
+        }
+    }
+    private func note(_ text: String) -> some View { Text(text).font(theme.small.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center).padding(8).background(theme.scrim, in: .rect(cornerRadius: 10)).padding(8) }
+}
+
+/// A view of its own: the picture's numbers change every second, and a menu that is made anew under the finger loses the touch.
+private struct TileMenu: View {
+    let room: WatchSession
+
+    var body: some View {
         Menu {
             Button("只听这个", systemImage: Icon.sound.rawValue) { Stage.shared.choose(room); Stage.shared.rooms.forEach { $0.loud = $0 === room } }
             Button("单独看", systemImage: Icon.fullscreen.rawValue) { Stage.shared.choose(room); Stage.shared.single() }
@@ -254,24 +279,6 @@ private struct Tile: View {
         }
         .accessibilityLabel("\(room.name)的更多操作")
     }
-
-    /// As large as fits the picture.
-    private func danmaku(_ width: CGFloat) -> DanmakuOptions {
-        var options = Preferences.shared.options.danmaku
-        options.size = max(11, min(options.size, options.size * width / 640))
-        return options
-    }
-
-    @ViewBuilder private var state: some View {
-        switch room.phase {
-        case .loading, .stalled, .retrying: ProgressView().tint(theme.onStage)
-        case .paused: Icon.play.image.font(.system(size: 24, weight: .semibold)).padding(16).background(.black.opacity(0.5), in: .circle)
-        case .offline: note("主播下播了")
-        case .failed(let why): note(why)
-        case .playing: EmptyView()
-        }
-    }
-    private func note(_ text: String) -> some View { Text(text).font(theme.small.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center).padding(8).background(theme.scrim, in: .rect(cornerRadius: 10)).padding(8) }
 }
 
 /// Who is to be watched at once.

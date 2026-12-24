@@ -87,10 +87,14 @@ struct AppOptions: Codable, Equatable {
     var recordsWatching = true
 }
 
+extension Notification.Name { static let networkChanged = Notification.Name("networkChanged") }
+
 @Observable final class Preferences {
     static let shared = Preferences()
     var options: AppOptions { didSet { if options != oldValue { save() } } }
     private(set) var onCellular = false
+    /// Whether there is a network at all. Until the system has said so there is thought to be one.
+    private(set) var online = true { didSet { if online != oldValue { NotificationCenter.default.post(name: .networkChanged, object: nil) } } }
     @ObservationIgnored private let monitor = NWPathMonitor()
     private static let key = "options"
 
@@ -113,13 +117,22 @@ struct AppOptions: Codable, Equatable {
             if options.danmaku.speed != DanmakuOptions().speed { options.danmaku.speed = DanmakuOptions().speed; save() }
         }
         monitor.pathUpdateHandler = { path in
-            let cellular = path.isExpensive
-            Task { @MainActor in Preferences.shared.onCellular = cellular }
+            let cellular = path.isExpensive, online = path.status != .unsatisfied
+            Task { @MainActor in
+                // First the kind of network: what plays again goes by its quality.
+                Preferences.shared.onCellular = cellular
+                Preferences.shared.online = online
+            }
         }
         monitor.start(queue: .global(qos: .utility))
     }
 
     var maxRank: Int { (onCellular ? options.cellularQuality : options.wifiQuality).rawValue }
+
+    #if DEBUG
+    /// For the rehearsal of an outage.
+    func pretend(online: Bool) { self.online = online }
+    #endif
 
     private func save() { UserDefaults.standard.set(try? JSONEncoder().encode(options), forKey: Self.key) }
 

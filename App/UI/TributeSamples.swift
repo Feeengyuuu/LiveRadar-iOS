@@ -11,9 +11,9 @@ enum TributeSamples {
         (given.price, given.yuan, given.seconds, given.tier, given.head, given.body, given.picture) = (price, yuan, seconds, tier, head, body, picture.flatMap(link))
         return ChatMessage(kind: .highlight, user: user, parts: [.text(text)], tribute: given)
     }
-    private static func gift(_ user: String, _ name: String, _ count: Int, yuan: Double, picture: String? = nil) -> ChatMessage {
+    private static func gift(_ user: String, _ name: String, _ count: Int, yuan: Double, picture: String? = nil, motion: String? = nil) -> ChatMessage {
         var given = Tribute(.gift, name: name)
-        (given.count, given.yuan, given.picture, given.combo, given.running) = (count, yuan * Double(count), picture.flatMap(link), "\(user)-\(name)", true)
+        (given.count, given.yuan, given.picture, given.motion, given.combo, given.running) = (count, yuan * Double(count), picture.flatMap(link), motion.flatMap(link), "\(user)-\(name)", true)
         return ChatMessage(kind: .gift, user: user, parts: [.text("送出 \(count) 个\(name)")], tribute: given)
     }
     private static func deed(_ user: String, _ text: String, _ kind: Tribute.Kind, _ name: String, _ price: String = "", tier: Int = 0, seconds: Int = 0, picture: String? = nil) -> ChatMessage {
@@ -24,6 +24,7 @@ enum TributeSamples {
     private static func said(_ user: String, _ text: String, _ badges: [ChatBadge], color: UInt32? = nil) -> ChatMessage { ChatMessage(user: user, parts: [.text(text)], userColor: color, badges: badges) }
 
     static func all(_ platform: Platform) -> [ChatMessage] {
+        let sea = "https://gfs-op.douyucdn.cn/dygift/"
         let captain = "https://i0.hdslb.com/bfs/live/", chat = "https://static-cdn.jtvnw.net/badges/v1/", kicks = "https://files.kick.com/kicks/gifts/", general = "https://ext.cdn.kick.com/chat/badges/"
         switch platform {
         case .bilibili: return [
@@ -41,7 +42,10 @@ enum TributeSamples {
             words("晚风", "这个残局打得太漂亮了", "高能弹幕", "¥30", yuan: 30, seconds: 60),
             words("长安", "冠军！", "高能弹幕", "¥100", yuan: 100, seconds: 120),
             gift("小水手", "赞", 66, yuan: 0.1, picture: "https://gfs-op.douyucdn.cn/dygift/2018/11/29/c7b50fe3e472edeb9e21b1a3fc877321.png/rs144"),
-            gift("大老板", "火箭", 2, yuan: 500)]
+            gift("没有图", "神秘礼物", 1, yuan: 6),
+            gift("小飞侠", "办卡", 5, yuan: 6, picture: sea + "2026/02/04/2047ae0d9ad47cd5c732b55df296222f.png/rs70"),
+            gift("没有图的老板", "新礼物", 1, yuan: 200),
+            gift("大老板", "火箭", 2, yuan: 500, picture: sea + "2024/01/19/c25c9f2a5db817de27e510de582d9cf7.png/rs144", motion: sea + "2024/01/19/29aca372f77c976a98fcaaaca3cd445f.gif/fmtwebp")]
         case .huya: return [
             said("虎牙新人", "主播好", [ChatBadge(.fan, "雷达", level: 5)]),
             said("老虎", "上分上分", [ChatBadge(.noble, "贵族", level: 1), ChatBadge(.fan, "雷达", level: 24)]),

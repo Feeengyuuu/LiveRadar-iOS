@@ -70,6 +70,20 @@ public enum SocketChat {
         }
     }
 
+    /// A short talk with a beginning and an end. `step` answers what comes in, until it has a result.
+    static func talk<Result: Sendable>(_ plan: SocketPlan, within seconds: Double, _ step: @Sendable (Frame) throws -> (replies: [Frame], result: Result?)) async throws -> Result {
+        let socket: any Wire = plan.plain ? PlainWire(plan) : SessionWire(plan, session)
+        // Waiting on the socket does not end with its task, only with the socket.
+        let late = Task { try await Task.sleep(for: .seconds(seconds)); socket.close() }
+        defer { late.cancel(); socket.close() }
+        for frame in plan.hello { try await socket.send(frame) }
+        while true {
+            let next = try step(try await socket.receive())
+            for reply in next.replies { try await socket.send(reply) }
+            if let result = next.result { return result }
+        }
+    }
+
     private static func run(_ plan: SocketPlan, _ output: AsyncStream<ChatEvent>.Continuation) async throws {
         let socket: any Wire = plan.plain ? PlainWire(plan) : SessionWire(plan, session)
         let heard = Stamp()

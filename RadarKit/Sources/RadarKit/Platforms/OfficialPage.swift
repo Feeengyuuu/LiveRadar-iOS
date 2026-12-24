@@ -94,6 +94,27 @@ public extension Platform {
     var hasChat: Bool { hasRooms && !isOfficialPage && self != .acfun && self != .yy }
     /// Whether single rooms can be opened and followed. The others are only there as a site to sign in to and look around.
     var hasRooms: Bool { ![.xiaohongshu, .qqsports, .espn].contains(self) }
+    /// Has a chat, but takes comments only from its own page: Douyu and Douyin have the page itself vouch for every one. So that page is opened for it.
+    var writesOnSite: Bool { [.douyu, .douyin, .kuaishou, .tiktok, .rumble].contains(self) }
+    /// Whether a comment can be written at all, here or there.
+    var takesWords: Bool { canSend || writesOnSite }
+    /// Where the chat stands on that page, which is made for a computer's screen.
+    var chatColumn: String? {
+        switch self {
+        case .douyu: "#js-player-asideMain"
+        case .douyin: "#chatroom"
+        default: nil
+        }
+    }
+    /// The room on the platform's own site.
+    func page(of id: String) -> URL? {
+        func plain(_ base: String) -> URL? { id.addingPercentEncoding(withAllowedCharacters: .alphanumerics).flatMap { URL(string: base + $0) } }
+        return switch self {
+        case .douyu: plain("https://www.douyu.com/")
+        case .douyin: plain("https://live.douyin.com/")
+        default: (try? OfficialPage.address(self, id)).flatMap { URL(string: $0) }
+        }
+    }
     var isChinese: Bool { ![.twitch, .kick, .youtube, .tiktok, .rumble, .espn].contains(self) }
     var home: URL {
         let address = switch self {

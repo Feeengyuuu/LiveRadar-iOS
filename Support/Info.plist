@@ -6,6 +6,9 @@
 	<dict><key>UIImageName</key><string>Launch</string><key>UIColorName</key><string>LaunchBack</string></dict>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- The chat of Douyu's own page. Its server knows only a way to encrypt without forward secrecy; the certificate and TLS 1.2 are still required. -->
+	<key>NSAppTransportSecurity</key>
+	<dict><key>NSExceptionDomains</key><dict><key>wsproxy.douyu.com</key><dict><key>NSExceptionRequiresForwardSecrecy</key><false/></dict></dict></dict>
 	<key>UIBackgroundModes</key>
 	<array><string>audio</string></array>
 	<key>CFBundleURLTypes</key>

@@ -16,33 +16,36 @@ final class ImageStore {
         return URLSession(configuration: config)
     }()
 
-    private let emotes = NSCache<NSURL, Emote>()
-    private var coming: [URL: Task<Emote?, Never>] = [:]
+    private let emotes = NSCache<NSString, Emote>()
+    private var coming: [String: Task<Emote?, Never>] = [:]
     /// Kept apart from the pictures, because one of these can hold dozens of frames.
     nonisolated static let emotePixels = 96
+    /// Gifts are shown larger than what stands in a line of text.
+    nonisolated static let giftPixels = 168
 
     init() {
         memory.totalCostLimit = 80 << 20
         emotes.totalCostLimit = 90 << 20
     }
 
-    func emote(_ url: URL) -> Emote? { emotes.object(forKey: url as NSURL) }
+    func emote(_ url: URL, pixels: Int = emotePixels) -> Emote? { emotes.object(forKey: name(url, pixels, false) as NSString) }
 
-    func loadEmote(_ url: URL) async -> Emote? {
-        if let ready = emote(url) { return ready }
-        if let task = coming[url] { return await task.value }
+    func loadEmote(_ url: URL, pixels: Int = emotePixels) async -> Emote? {
+        let name = name(url, pixels, false)
+        if let ready = emote(url, pixels: pixels) { return ready }
+        if let task = coming[name] { return await task.value }
         let task = Task { [session] () -> Emote? in
             guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, data.count < 12 << 20 else { return nil }
-            return await Self.unpack(data)
+            return await Self.unpack(data, pixels)
         }
-        coming[url] = task
+        coming[name] = task
         let ready = await task.value
-        coming[url] = nil
-        if let ready { emotes.setObject(ready, forKey: url as NSURL, cost: ready.cost) }
+        coming[name] = nil
+        if let ready { emotes.setObject(ready, forKey: name as NSString, cost: ready.cost) }
         return ready
     }
 
-    @concurrent nonisolated private static func unpack(_ data: Data) async -> Emote? { Emote(data, pixels: emotePixels) }
+    @concurrent nonisolated private static func unpack(_ data: Data, _ pixels: Int) async -> Emote? { Emote(data, pixels: pixels) }
 
     private func name(_ url: URL, _ pixels: Int, _ bare: Bool) -> String { "\(bare ? "bare " : "")\(pixels) \(url.absoluteString)" }
 

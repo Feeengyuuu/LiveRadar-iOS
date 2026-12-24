@@ -4,7 +4,7 @@ public struct YouTube: LivePlatform {
     public static let shared = YouTube()
     public let platform = Platform.youtube
 
-    private func page(_ id: String) async throws -> String {
+    func page(_ id: String) async throws -> String {
         let path: String
         if id.wholeMatch(of: /UC[\w-]{22}/) != nil { path = "channel/\(id)" } else if id.wholeMatch(of: /@?[\w.-]{3,40}/) != nil { path = id.hasPrefix("@") ? id : "@\(id)" } else { throw LiveError.notFound }
         return try await HTTP.text("https://www.youtube.com/\(path)/live", headers: ["Accept-Language": "en-US,en;q=0.8"])

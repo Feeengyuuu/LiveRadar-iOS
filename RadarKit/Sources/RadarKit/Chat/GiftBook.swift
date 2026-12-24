@@ -5,24 +5,63 @@ struct GiftInfo: Hashable, Sendable {
     let picture: URL?
     /// The price of one in yuan. 0 is free.
     let yuan: Double?
+    var motion: URL? = nil
 }
 
 /// A value that arrives later. Readers take what there is by now.
 final class Shelf<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var held: Value, asked = false
-    private let load: @Sendable () async -> Value?
-    init(_ start: Value, load: @escaping @Sendable () async -> Value?) { held = start; self.load = load }
+    private var held: Value, asked = false, came = false
+    private let fill: @Sendable (_ put: @escaping @Sendable (Value) -> Void) async -> Bool
+    private init(_ start: Value, fill: @escaping @Sendable (@escaping @Sendable (Value) -> Void) async -> Bool) { held = start; self.fill = fill }
+    convenience init(_ start: Value, load: @escaping @Sendable () async -> Value?) {
+        self.init(start, fill: { put in
+            guard let found = await load() else { return false }
+            put(found)
+            return true
+        })
+    }
+    /// For what comes in parts: `fill` hands over what there is each time, and says whether that was all.
+    static func parts(_ start: Value, fill: @escaping @Sendable (@escaping @Sendable (Value) -> Void) async -> Bool) -> Shelf { Shelf(start, fill: fill) }
     var value: Value { lock.withLock { held } }
+    /// Whether anything has arrived yet.
+    var filled: Bool { lock.withLock { came } }
 
     /// Asks for it once, at the first call.
     func want() {
         guard lock.withLock({ () -> Bool in defer { asked = true }; return !asked }) else { return }
         Task {
-            for wait in [30, 120, 0] {
-                if let found = await load() { lock.withLock { held = found }; return }
+            for wait in [2, 5, 15, 60, 300, 0] {
+                if await fill({ found in self.lock.withLock { self.held = found; self.came = true } }) { return }
                 if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             }
+        }
+    }
+}
+
+/// Keeps the gifts that are given before anyone knows what they look like, until the list is there.
+final class EarlyGifts: @unchecked Sendable {
+    private let shelf: Shelf<[Int: GiftInfo]>, lock = NSLock(), began = Stamp()
+    private var held = [ChatMessage]()
+    init(_ shelf: Shelf<[Int: GiftInfo]>) { self.shelf = shelf }
+
+    func pass(_ decoded: Decoded) -> Decoded { pass(decoded, patient: began.age < 12) }
+
+    func pass(_ decoded: Decoded, patient: Bool) -> Decoded {
+        lock.withLock {
+            var out = decoded
+            if !shelf.filled, patient {
+                out.events.removeAll { event in
+                    guard case .message(let message) = event, message.tribute?.kind == .gift, message.tribute?.picture == nil else { return false }
+                    held.append(message)
+                    return true
+                }
+            } else if !held.isEmpty {
+                let book = shelf.value
+                out.events = held.map { .message(GiftBook.dress($0, book)) } + out.events
+                held = []
+            }
+            return out
         }
     }
 }
@@ -30,20 +69,41 @@ final class Shelf<Value: Sendable>: @unchecked Sendable {
 /// Names, pictures and prices of gifts. Rooms only send a number.
 actor GiftBook {
     static let shared = GiftBook()
-    private var douyuAll: [Int: GiftInfo]?, huyaAll: [Int: GiftInfo]?
+    private var douyuAll: [Int: GiftInfo]?, douyuSeen = [Int: GiftInfo](), huyaAll: [Int: GiftInfo]?
+
+    /// Gives a gift what the list knows about it.
+    static func dress(_ message: ChatMessage, _ book: [Int: GiftInfo]) -> ChatMessage {
+        guard var tribute = message.tribute, let info = tribute.code.flatMap({ book[$0] }) else { return message }
+        tribute.picture = info.picture ?? tribute.picture
+        tribute.motion = info.motion
+        tribute.yuan = tribute.yuan ?? info.yuan.map { $0 * Double(tribute.count) }
+        var out = message
+        out.tribute = tribute
+        return out
+    }
 
     // MARK: Douyu
 
-    /// The gifts of one room, laid over all others the site ever had.
-    func douyu(_ room: String) async -> [Int: GiftInfo]? {
-        async let mine = try? HTTP.json("https://gift.douyucdn.cn/api/gift/v5/web/list", query: [("rid", room)])
-        if douyuAll == nil, let text = try? await HTTP.text("https://webconf.douyucdn.cn/resource/common/prop_gift_list/prop_gift_config.json"),
-           let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), let all = try? JSON(text: String(text[text.index(after: open)..<close])) {
-            douyuAll = Self.readDouyu(props: all)
-        }
-        let room = Self.readDouyu(room: await mine ?? JSON(nil))
-        guard douyuAll != nil || !room.isEmpty else { return nil }
-        return (douyuAll ?? [:]).merging(room) { _, new in new }
+    /// The gifts of one room, laid over all others. The long list of the site leaves out what rooms offer today, the rocket included, so both are needed.
+    /// The room's own is short and comes first.
+    func douyu(_ room: String, _ put: @Sendable ([Int: GiftInfo]) -> Void) async -> Bool {
+        async let long = douyuLong()
+        let mine = Self.readDouyu(room: (try? await HTTP.json("https://gift.douyucdn.cn/api/gift/v5/web/list", query: [("rid", room)])) ?? JSON(nil))
+        douyuSeen.merge(mine) { _, new in new }
+        if !douyuSeen.isEmpty { put(douyuSeen.merging(mine) { _, new in new }) }
+        let all = await long
+        if let all { put(all.merging(douyuSeen) { _, new in new }.merging(mine) { _, new in new }) }
+        return !mine.isEmpty && all != nil
+    }
+
+    private func douyuLong() async -> [Int: GiftInfo]? {
+        if let douyuAll { return douyuAll }
+        guard let text = try? await HTTP.text("https://webconf.douyucdn.cn/resource/common/prop_gift_list/prop_gift_config.json"),
+              let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), let all = try? JSON(text: String(text[text.index(after: open)..<close])) else { return nil }
+        let book = Self.readDouyu(props: all)
+        guard !book.isEmpty else { return nil }
+        douyuAll = book
+        return book
     }
 
     static func readDouyu(room answer: JSON) -> [Int: GiftInfo] {
@@ -51,8 +111,10 @@ actor GiftBook {
         for item in answer["data"]["giftList"].list {
             guard let id = item["id"].int else { continue }
             let base = item["basicInfo"], path = base["giftPic"].list.last?["src"].string ?? ""
-            book[id] = GiftInfo(name: item["name"].string, picture: path.isEmpty ? nil : JSON(item["picUrlPrefix"].string + path).url,
-                                yuan: item["priceInfo"]["priceType"].string == "YUCHI" ? (item["priceInfo"]["price"].double ?? 0) / 100 : 0)
+            let moving = base["focusPic"][0]["src"].string, front = item["picUrlPrefix"].string
+            book[id] = GiftInfo(name: item["name"].string, picture: path.isEmpty ? nil : JSON(front + path).url,
+                                yuan: item["priceInfo"]["priceType"].string == "YUCHI" ? (item["priceInfo"]["price"].double ?? 0) / 100 : 0,
+                                motion: moving.isEmpty ? nil : JSON(front + moving).url)
         }
         return book
     }
@@ -63,7 +125,7 @@ actor GiftBook {
             guard let id = Int(id) else { continue }
             let name = item["name"].string
             // Glow sticks come with being a fan, whatever number stands beside them.
-            book[id] = GiftInfo(name: name, picture: item["cimg"].url ?? item["bimg"].url, yuan: name.hasSuffix("荧光棒") ? 0 : (item["pc"].double ?? 0) / 100)
+            book[id] = GiftInfo(name: name, picture: item["cimg"].url ?? item["bimg"].url, yuan: name.hasSuffix("荧光棒") ? 0 : (item["pc"].double ?? 0) / 100, motion: item["himg"].url)
         }
         return book
     }

@@ -71,6 +71,27 @@ import SwiftUI
         return next
     }
 
+    // MARK: sleep
+
+    /// When everything stops. It belongs to no room, so changing or closing one leaves it alone.
+    private(set) var sleepAt: Date?
+    @ObservationIgnored private var sleepTask: Task<Void, Never>?
+
+    func sleep(after minutes: Double?) {
+        sleepTask?.cancel()
+        sleepAt = minutes.map { .now.addingTimeInterval($0 * 60) }
+        guard let minutes else { return }
+        sleepTask = Task {
+            try? await Task.sleep(for: .seconds(minutes * 60))
+            guard !Task.isCancelled else { return }
+            sleepAt = nil
+            // The official player cannot be paused from here.
+            if let session, case .embed = session.surface { return end() }
+            session?.pause()
+            rooms.forEach { $0.pause() }
+        }
+    }
+
     // MARK: several rooms
 
     /// Asks who is to be watched at once. Whatever plays now is among them.
@@ -238,8 +259,8 @@ struct RootView: View {
         }
         .environment(\.cards, cards).airy()
         .preferredColorScheme(Preferences.shared.options.appearance.scheme)
-        // The screen stays on while there is something to see.
-        .onChange(of: stage.showing || (stage.small && stage.session?.phase == .playing)) { UIApplication.shared.isIdleTimerDisabled = $1 }
+        // The screen stays on while there is something to see. Paused, by hand or by the sleep timer, the phone may lock.
+        .onChange(of: (stage.showing && stage.session?.phase != .paused) || (stage.small && stage.session?.phase == .playing)) { UIApplication.shared.isIdleTimerDisabled = $1 }
         .fullScreenCover(isPresented: $stage.showing, onDismiss: stage.uncovered) {
             Group {
                 if stage.rooms.count > 1 { TogetherView(stage: stage, around: scheme) } else if let session = stage.session { WatchView(session: session, around: scheme) }
@@ -270,6 +291,9 @@ struct RootView: View {
                 stage.open(store.streamers.first { $0.key == key } ?? Streamer(key, name: key.id))
             }
             #if DEBUG
+            // `-sleep 0.5` sets the sleep timer, in minutes.
+            let minutes = UserDefaults.standard.double(forKey: "sleep")
+            if minutes > 0 { stage.sleep(after: minutes) }
             // `-together "platform|id,platform|id"` starts with several.
             if let text = UserDefaults.standard.string(forKey: "together") {
                 stage.together(text.split(separator: ",").compactMap { one in

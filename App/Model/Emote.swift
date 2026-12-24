@@ -17,7 +17,7 @@ nonisolated final class Emote: Sendable {
         let count = CGImageSourceGetCount(source), most = 90, step = max(1, Int((Double(count) / Double(most)).rounded(.up)))
         // The limit is for the height; wide banners keep as many lines as the others.
         let first = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any], wide = (first?[kCGImagePropertyPixelWidth] as? Double ?? 1) / max(1, first?[kCGImagePropertyPixelHeight] as? Double ?? 1)
-        let longest = Int(Double(count > 40 ? min(pixels, 80) : pixels) * min(5, max(1, wide)))
+        let longest = Int(Double(count > 40 ? min(pixels, max(80, pixels * 2 / 3)) : pixels) * min(5, max(1, wide)))
         var frames = [UIImage](), ends = [Double](), clock = 0.0
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceThumbnailMaxPixelSize: longest, kCGImageSourceShouldCacheImmediately: true]

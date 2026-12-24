@@ -62,8 +62,8 @@ import Testing
     @Test func douyuBadgesGiftsAndPaidWords() throws {
         let said = try one(Douyu.read(Douyu.packet("type@=chatmsg/nn@=小明/txt@=好/cid@=1/rg@=4/nl@=3/bl@=24/bnn@=测试/diaf@=1/")))
         #expect(said.badges.map(\.kind) == [.moderator, .noble, .fan] && said.badges[2].edge != nil)
-        let room = GiftBook.readDouyu(room: try JSON(text: #"{"data":{"giftList":[{"id":20003,"name":"飞机","picUrlPrefix":"https://a.example/g","basicInfo":{"giftPic":[{"src":"/a.webp"},{"src":"/a.png"}]},"priceInfo":{"price":10000,"priceType":"YUCHI"}}]}}"#))
-        #expect(room[20003] == GiftInfo(name: "飞机", picture: URL(string: "https://a.example/g/a.png"), yuan: 100))
+        let room = GiftBook.readDouyu(room: try JSON(text: #"{"data":{"giftList":[{"id":20003,"name":"飞机","picUrlPrefix":"https://a.example/g","basicInfo":{"giftPic":[{"src":"/a.webp"},{"src":"/a.png"}],"focusPic":[{"src":"/m.gif/fmtwebp"},{"src":"/m.gif"}]},"priceInfo":{"price":10000,"priceType":"YUCHI"}}]}}"#))
+        #expect(room[20003] == GiftInfo(name: "飞机", picture: URL(string: "https://a.example/g/a.png"), yuan: 100, motion: URL(string: "https://a.example/g/m.gif/fmtwebp")))
         let props = GiftBook.readDouyu(props: try JSON(text: #"{"data":{"824":{"name":"粉丝荧光棒","pc":10,"cimg":"https://a.example/s.gif"}}}"#))
         #expect(props[824]?.yuan == 0)
         func gift(_ hits: Int) throws -> ChatMessage { try one(Douyu.read(Douyu.packet("type@=dgb/gfid@=20003/gfn@=飞机/uid@=5/nn@=小明/ic@=avatar_v3@S2026@Sab/gfcnt@=1/hits@=\(hits)/"), [:], room)) }
@@ -73,6 +73,25 @@ import Testing
         let loud = try one(Douyu.read(Douyu.packet("type@=comm_chatmsg/vrid@=9/btype@=voiceDanmu/cprice@=3000/cet@=60/chatmsg@=nn@A=小明@Slevel@A=25@Stxt@A=高能@Sic@A=avatar@ASdefault@AS13@S/")))
         #expect(loud.kind == .highlight && loud.user == "小明" && loud.text == "高能" && loud.tribute?.price == "¥30" && loud.tribute?.seconds == 60)
         #expect(loud.tribute?.avatar?.absoluteString == "https://apic.douyucdn.cn/upload/avatar/default/13_middle.jpg")
+    }
+
+    @Test func earlyGiftsWaitForTheirPicture() async throws {
+        let look = GiftInfo(name: "火箭", picture: URL(string: "https://a.example/r.png"), yuan: 500, motion: URL(string: "https://a.example/r.webp"))
+        let shelf = Shelf([Int: GiftInfo]()) { [20004: look] }, early = EarlyGifts(shelf)
+        let packet = Douyu.packet("type@=dgb/gfid@=20004/gfn@=火箭/uid@=5/nn@=小明/gfcnt@=1/hits@=2/"), words = Douyu.packet("type@=chatmsg/nn@=小红/txt@=好/cid@=1/")
+        // Words go on, the gift stays behind.
+        let before = early.pass(try Douyu.read(packet + words), patient: true)
+        #expect(before.events.count == 1)
+        shelf.want()
+        for _ in 0..<200 where !shelf.filled { try await Task.sleep(for: .milliseconds(10)) }
+        let after = early.pass(try Douyu.read(words), patient: true)
+        #expect(after.events.count == 2)
+        let given = try one(after).tribute
+        #expect(given?.picture == look.picture && given?.motion == look.motion && given?.yuan == 1000 && given?.count == 2)
+        #expect(early.pass(Decoded(), patient: true).events.isEmpty)
+        // Without a list it is shown all the same, only later.
+        let never = EarlyGifts(Shelf([Int: GiftInfo]()) { nil })
+        #expect(never.pass(try Douyu.read(packet), patient: true).events.isEmpty && never.pass(Decoded(), patient: false).events.count == 1)
     }
 
     // MARK: Huya

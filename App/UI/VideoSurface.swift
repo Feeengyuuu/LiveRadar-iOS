@@ -107,7 +107,7 @@ struct EmbedPlayer: UIViewRepresentable {
     }
 
     /// A page with the platform's own storage, and with that the person's sign-in.
-    static func official(_ platform: Platform) -> WKWebViewConfiguration {
+    static func official(_ platform: Platform, desktop: Bool? = nil, quiet: Bool = false) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
@@ -115,8 +115,8 @@ struct EmbedPlayer: UIViewRepresentable {
         config.websiteDataStore = AccountStore.webData(platform)
         // CCTV's player for computers needs MSE, which an iPhone does not have; to a phone it gives plain HLS.
         let phone = platform == .cctv && UIDevice.current.userInterfaceIdiom == .phone
-        config.defaultWebpagePreferences.preferredContentMode = platform.signIn.desktop && !phone ? .desktop : .mobile
-        if WatchSession.silent { config.userContentController.addUserScript(WKUserScript(source: "setInterval(() => document.querySelectorAll('video,audio').forEach(v => v.muted = true), 200)", injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
+        config.defaultWebpagePreferences.preferredContentMode = (desktop ?? platform.signIn.desktop) && !phone ? .desktop : .mobile
+        if quiet || WatchSession.silent { config.userContentController.addUserScript(WKUserScript(source: "setInterval(() => document.querySelectorAll('video,audio').forEach(v => v.muted = true), 200)", injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
         return config
     }
 
