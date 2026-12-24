@@ -40,8 +40,19 @@ import SwiftUI
     /// The card it was opened from, if one is on screen.
     private(set) var card: String?
 
-    /// Captions are read in the corner too, and in the system's window when that shows them.
-    private func attend() { if let session { session.watched = rooms.isEmpty && showing || (small && (!session.inPiP || session.lent)) } }
+    /// Captions are read in the corner too, and in the system's window when that shows them. Of several rooms each has its own.
+    func attend() {
+        guard let session else { return }
+        let corner = small && (!session.inPiP || session.lent)
+        guard !rooms.isEmpty else { session.watched = showing || corner; return }
+        // Where the system listens to fewer than are shown, the picked one comes first, then those that are heard, then those that have captions already.
+        func rank(_ room: WatchSession) -> Int { (room === session ? 0 : 4) + (room.loud ? 0 : 2) + (room.watched ? 0 : 1) }
+        let wanted = rooms.enumerated().filter { showing && $0.element.captioned }.sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.prefix(Captions.most).map(\.element)
+        let served = rooms.filter { room in wanted.contains { $0 === room } || (corner && room === session) }
+        // Those that give up their place go first.
+        for room in rooms where !served.contains(where: { $0 === room }) { room.watched = false }
+        for room in served { room.watched = true }
+    }
 
     func open(_ streamer: Streamer, from card: String? = nil) {
         if session?.streamer.id == streamer.id { return expand(from: card) }
@@ -98,7 +109,6 @@ import SwiftUI
         if !next.contains(where: { $0 === session }) { session = next[0] }
         for room in next {
             room.chief = room === session
-            room.watched = false
             // One is heard to begin with. Those that are here already stay as they were set.
             if !going || !before.contains(where: { $0 === room }) { room.loud = room === session }
         }
@@ -115,6 +125,9 @@ import SwiftUI
         old.chief = false
         session = room
         room.chief = true
+        attend()
+        // Captions that had given up try again.
+        room.follow()
     }
 
     func remove(_ room: WatchSession) {
@@ -122,7 +135,7 @@ import SwiftUI
         if room === session, let other = rooms.first(where: { $0 !== room }) { choose(other) }
         rooms.removeAll { $0 === room }
         room.close()
-        if rooms.count == 1 { single() }
+        if rooms.count == 1 { single() } else { attend() }
     }
 
     /// Goes on with the one that was picked.

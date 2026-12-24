@@ -46,7 +46,7 @@ import WebKit
     /// The picture is in the system's window along with comments and captions, so no view here may take it.
     private(set) var lent = false
     /// Someone can read the captions, in the full player or in the corner. Listening for nobody would only cost power.
-    @ObservationIgnored var watched = false { didSet { if watched != oldValue { watched ? follow() : captions.stop() } } }
+    var watched = false { didSet { if watched != oldValue { watched ? follow() : captions.stop() } } }
     var failed: Bool { if case .failed = phase { true } else { false } }
     /// The page of YouTube's player, kept so that it goes on when it changes places.
     @ObservationIgnored var page: WKWebView?
@@ -62,7 +62,9 @@ import WebKit
         }
     }
     /// Any number of them can be heard.
-    var loud = true { didSet { if loud != oldValue { mute() } } }
+    var loud = true { didSet { if loud != oldValue { mute(); if joined, !closed { Stage.shared.attend() } } } }
+    /// Of several rooms any can do without captions.
+    var captioned = true { didSet { if captioned != oldValue { Stage.shared.attend() } } }
     /// One of several. It then has no small window of the system, and leaves the sound to the others when it is closed.
     private(set) var joined = false
     /// The best quality while there are several.
@@ -254,6 +256,7 @@ import WebKit
         cap = nil
         chief = true
         loud = true
+        captioned = true
         if case .layer(let layer) = surface { attach(layer) }
     }
 
@@ -420,7 +423,7 @@ import WebKit
                     flv.listen { out.yield([$0]) }
                     out.onTermination = { _ in flv.listen(nil) }
                 }
-            }, position: { flv.position }), language, options)
+            }, position: { flv.position }), language, options, crowded: joined)
         case .hls, .file:
             let rank = maxRank
             guard let sound = source.sound else { return captions.stop(options.on ? "这条线路取不到声音，不能生成字幕" : nil) }
@@ -432,7 +435,7 @@ import WebKit
                     return (now.indices.contains(line) ? now[line].sound : nil) ?? now.lazy.compactMap(\.sound).first ?? sound
                 }
             },
-                                  position: { [weak self] in self?.hls?.player.currentItem?.currentDate()?.timeIntervalSince1970 }), language, options)
+                                  position: { [weak self] in self?.hls?.player.currentItem?.currentDate()?.timeIntervalSince1970 }), language, options, crowded: joined)
         case .embed: captions.stop(options.on ? "官方播放器取不到声音，不能生成字幕" : nil)
         }
     }

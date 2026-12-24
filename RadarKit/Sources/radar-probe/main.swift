@@ -6,6 +6,7 @@ import RadarKit
 // radar-probe play <platform> <id> [seconds] [jpeg path]
 // radar-probe chat <platform> <id> [seconds]
 // radar-probe engine <platform> <id> [seconds]
+// radar-probe crowd <seconds> <platform|id|language code>...
 let args = Array(CommandLine.arguments.dropFirst())
 func say(_ text: String) { print(text); fflush(stdout) }
 func page(_ url: URL) async -> String? { (try? await URLSession.shared.data(from: url)).map { String(decoding: $0.0, as: UTF8.self) } }
@@ -173,6 +174,35 @@ case "words":
     try await Task.sleep(for: .seconds(1))
     reading.cancel()
     await reading.value
+case "crowd":
+    // radar-probe crowd <seconds> <platform|id|language code>...: listens to several rooms at once.
+    guard args.count > 3, #available(macOS 26, *), let seconds = Double(args[1]) else { say("?"); exit(2) }
+    let rooms = args.dropFirst(2).map { $0.split(separator: "|").map(String.init) }
+    await withTaskGroup(of: Void.self) { group in
+        for room in rooms {
+            group.addTask {
+                do {
+                    let source = try await Platforms.service(Platform(rawValue: room[0])!).playback(room[1], prefer: nil, maxRank: QualityRank.source).sources[0]
+                    let listener = SpeechListener(SpokenLanguage(room[2])!, crowded: true), began = Date.now
+                    let results = try await listener.start { _ in }
+                    say("  \(room[1]) ready after \(String(format: "%.1f", -began.timeIntervalSinceNow)) s")
+                    let engine = await FLVEngine()
+                    let feeding = Task {
+                        if let sound = source.kind == .flv ? nil : source.sound { for try await some in PlaylistSound.packets(sound, headers: source.headers) { await listener.hear(some) } } else {
+                            let (queue, give) = AsyncStream<SoundPacket>.makeStream()
+                            await MainActor.run { engine.muted = true; engine.listen { give.yield($0) }; engine.open(source, buffer: 1.1) }
+                            for await one in queue { await listener.hear([one]) }
+                        }
+                    }
+                    let ending = Task { try await Task.sleep(for: .seconds(seconds)); feeding.cancel(); engine.close(); await listener.stop() }
+                    var lines = CaptionLines(), words = 0, last = 0.0
+                    do { for try await heard in results { lines.take(heard); if heard.final { words += heard.words.count }; last = -began.timeIntervalSinceNow } } catch { say("  \(room[1]) ended: \(error)") }
+                    _ = try? await ending.value
+                    say("  \(room[1]) words \(words), last heard at \(Int(last)) s: \(lines.lines.suffix(2).map(\.text).joined(separator: " / "))")
+                } catch { say("  \(room[1]) failed: \(error)") }
+            }
+        }
+    }
 case "nals":
     // What the first packets are made of.
     guard args.count > 2, let platform = Platform(rawValue: args[1]) else { say("?"); exit(2) }

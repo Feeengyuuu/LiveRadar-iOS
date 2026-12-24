@@ -41,15 +41,26 @@ struct CaptionMenu<Label: View>: View {
     var body: some View {
         Menu {
             Toggle("显示字幕", isOn: $preferences.options.captions.on)
-            Picker("主播说的语言", selection: Binding { preferences.options.captions.languages[session.streamer.id] } set: { preferences.options.captions.languages[session.streamer.id] = $0 }) {
-                Text("自动（\(session.guessedLanguage.rawValue)）").tag(SpokenLanguage?.none)
-                ForEach(SpokenLanguage.allCases) { Text($0.rawValue).tag(SpokenLanguage?.some($0)) }
-            }
-            .pickerStyle(.menu)
+            // Of several rooms each has its own menu for this.
+            if !session.joined { LanguagePicker(session: session) }
             Picker("翻译成", selection: $preferences.options.captions.target) { ForEach(CaptionTarget.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.menu)
             Toggle("同时显示原文", isOn: $preferences.options.captions.original)
         } label: { label }
         .accessibilityLabel("字幕").accessibilityValue(preferences.options.captions.on ? "已打开" : "已关闭")
+    }
+}
+
+/// What is spoken in one room.
+struct LanguagePicker: View {
+    @Bindable private var preferences = Preferences.shared
+    let session: WatchSession
+    init(session: WatchSession) { self.session = session }
+    var body: some View {
+        Picker("主播说的语言", selection: Binding { preferences.options.captions.languages[session.streamer.id] } set: { preferences.options.captions.languages[session.streamer.id] = $0 }) {
+            Text("自动（\(session.guessedLanguage.rawValue)）").tag(SpokenLanguage?.none)
+            ForEach(SpokenLanguage.allCases) { Text($0.rawValue).tag(SpokenLanguage?.some($0)) }
+        }
+        .pickerStyle(.menu)
     }
 }
 
@@ -63,7 +74,7 @@ struct CaptionSettingsView: View {
                 Toggle("同时显示原文", isOn: $preferences.options.captions.original)
                 LabeledContent("字号") { Text("\(Int(preferences.options.captions.size))").monospacedDigit() }
                 Slider(value: $preferences.options.captions.size, in: 14...36, step: 1).accessibilityLabel("字号")
-            } footer: { Text("识别和翻译都在手机上完成，声音不会上传。第一次使用某种语言时，系统会先下载语言包。主播说的语言在播放页的字幕按钮里选，每个直播间会记住。YouTube 用的是官方播放器，不能生成字幕。") }
+            } footer: { Text("识别和翻译都在手机上完成，声音不会上传。第一次使用某种语言时，系统会先下载语言包。主播说的语言在播放页的字幕按钮里选，每个直播间会记住。同屏观看时每个画面有自己的字幕，在画面右下角的菜单里可以单独关掉；iOS 26 最多同时识别 2 路。YouTube 用的是官方播放器，不能生成字幕。") }
         }
     }
 }

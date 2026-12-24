@@ -1387,8 +1387,11 @@ final class WatchTests: XCTestCase {
         let second = tiles.matching(NSPredicate(format: "label == %@", tiles.element(boundBy: 1).label)).firstMatch
         XCTAssertFalse(second.isSelected)
         second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-        sleep(2)
+        sleep(1)
+        // Its edge is lit now, and no longer a little later.
         keep("picked")
+        sleep(4)
+        keep("picked, at rest")
         XCTAssertTrue(second.isSelected)
         XCTAssertEqual(loud(), 1, "the sound comes along")
         sounds.matching(NSPredicate(format: "label BEGINSWITH '打开'")).firstMatch.tap()
@@ -1416,6 +1419,46 @@ final class WatchTests: XCTestCase {
         sleep(2)
         keep("corner")
         app.buttons["关闭小窗"].firstMatch.tap()
+    }
+
+    /// Every picture has captions of its own, and one alone can do without.
+    func testTogetherCaptions() {
+        launch("-hold", "YES", "-caption", "他说这一局一定要赢，不然今天就不下播了|He said they have to win this one or he is not ending the stream")
+        press("同屏观看")
+        let rows = app.buttons.matching(identifier: "join")
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 30))
+        let many = min(4, rows.count)
+        for index in 0..<many { rows.element(boundBy: index).tap() }
+        button("开始").tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: many - 1).waitForExistence(timeout: 8))
+        sleep(10)
+        let captions = app.descendants(matching: .any).matching(identifier: "字幕行")
+        func turn() { press("字幕"); let item = app.buttons["显示字幕"].firstMatch; XCTAssertTrue(item.waitForExistence(timeout: 4)); keep("caption menu"); item.tap(); sleep(2) }
+        if captions.count > 0 { turn() }
+        XCTAssertEqual(captions.count, 0)
+        turn()
+        keep("captions")
+        // Before version 27 the system listens to two at most.
+        let most = min(many, ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? 4 : 2)
+        // One that is still loading has none yet.
+        for _ in 0..<20 where captions.count < most { sleep(1) }
+        XCTAssertEqual(captions.count, most)
+        let more = app.buttons.matching(NSPredicate(format: "label ENDSWITH '的更多操作'")).firstMatch
+        more.tap()
+        let own = app.buttons["显示这里的字幕"].firstMatch
+        XCTAssertTrue(own.waitForExistence(timeout: 4))
+        keep("own menu")
+        own.tap()
+        sleep(2)
+        XCTAssertEqual(captions.count, min(many - 1, most), "the place goes to another one")
+        keep("one without")
+        lay(.landscapeLeft)
+        sleep(4)
+        keep("sideways")
+        lay(.portrait)
+        sleep(2)
+        turn()
+        XCTAssertEqual(captions.count, 0)
     }
 
     /// Comments in another language fly translated, and the chat shows both. The translations are pretended.

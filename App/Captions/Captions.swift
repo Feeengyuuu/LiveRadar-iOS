@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import RadarKit
+import Speech
 @preconcurrency import Translation
 
 enum CaptionTarget: String, Codable, CaseIterable, Identifiable {
@@ -44,8 +45,14 @@ struct CaptionOptions: Codable, Equatable {
     /// Pairs of languages the system was already asked to fetch in this room.
     @ObservationIgnored private var asked = Set<String>()
     @ObservationIgnored private var lost: (any Error)?
+    /// The question about a language pack that is on the screen now. The system shows only one, so the other rooms wait.
+    private static var asking: String?
 
-    func follow(_ feed: Feed, _ language: SpokenLanguage, _ options: CaptionOptions) {
+    /// How many rooms can have captions at once.
+    static var most: Int { if #available(iOS 26, *) { SpeechListener.most } else { 1 } }
+
+    /// `crowded` while other rooms have captions as well.
+    func follow(_ feed: Feed, _ language: SpokenLanguage, _ options: CaptionOptions, crowded: Bool) {
         #if DEBUG
         // `-caption "one|two"` shows a fixed caption, to look at its place.
         if let sample = UserDefaults.standard.string(forKey: "caption")?.split(separator: "|").map(String.init), let first = sample.first {
@@ -62,7 +69,7 @@ struct CaptionOptions: Codable, Equatable {
         request = waiting
         setup = next
         guard #available(iOS 26, *), SpeechListener.available else { note = "这台设备不支持本地语音识别"; return }
-        job = Task { [weak self] in await self?.keep(feed, next) }
+        job = Task { [weak self] in await self?.keep(feed, next, crowded) }
     }
 
     /// Also for rooms whose sound cannot be reached.
@@ -82,14 +89,14 @@ struct CaptionOptions: Codable, Equatable {
     func requestDone(_ done: TranslationSession.Configuration?) { if request == done { request = nil } }
 
     /// Starts again by itself when the sound or the recogniser fails, for example while the network is away.
-    @available(iOS 26, *) private func keep(_ feed: Feed, _ setup: Setup) async {
+    @available(iOS 26, *) private func keep(_ feed: Feed, _ setup: Setup, _ crowded: Bool) async {
         let pauses = [2, 5, 15, 30]
         var tries = 0, again = false
         while !Task.isCancelled {
             let began = ContinuousClock.now
-            do { try await run(feed, setup, again) } catch {
+            do { try await run(feed, setup, again, crowded) } catch {
                 if Task.isCancelled { return }
-                note = error.localizedDescription
+                note = (error as? SFSpeechError)?.code == .insufficientResources ? "系统同时识别不了这么多路字幕" : error.localizedDescription
                 // Nothing will change that.
                 if case LiveError.unsupported = error { return }
             }
@@ -104,8 +111,8 @@ struct CaptionOptions: Codable, Equatable {
         }
     }
 
-    @available(iOS 26, *) private func run(_ feed: Feed, _ setup: Setup, _ again: Bool) async throws {
-        let listener = SpeechListener(setup.language), name = setup.language.rawValue
+    @available(iOS 26, *) private func run(_ feed: Feed, _ setup: Setup, _ again: Bool, _ crowded: Bool) async throws {
+        let listener = SpeechListener(setup.language, crowded: crowded), name = setup.language.rawValue
         note = "正在准备字幕"
         lost = nil
         do {
@@ -173,9 +180,19 @@ struct CaptionOptions: Codable, Equatable {
             // Asked for once per room; without it the captions stay in the language spoken.
             let pair = from + ">" + to, wanted = TranslationSession.Configuration(source: source, target: target)
             guard !asked.contains(pair) else { hint = "没有下载翻译语言包，先显示原文"; return }
-            if request != wanted { request = wanted }
-            while request == wanted { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } }
-            asked.insert(pair)
+            while let other = Self.asking {
+                // The answer to the same question counts for this room too.
+                if other == pair { asked.insert(pair) }
+                try? await Task.sleep(for: .milliseconds(300))
+                if Task.isCancelled { return }
+            }
+            if !asked.contains(pair) {
+                Self.asking = pair
+                defer { Self.asking = nil }
+                if request != wanted { request = wanted }
+                while request == wanted { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } }
+                asked.insert(pair)
+            }
             guard await LanguageAvailability().status(from: source, to: target) == .installed else { hint = "没有下载翻译语言包，先显示原文"; return }
         default: hint = "系统不支持这两种语言之间的翻译"; return
         }
