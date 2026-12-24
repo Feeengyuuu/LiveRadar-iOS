@@ -9,6 +9,9 @@ struct LiveWallView: View {
     @State private var platform: Platform?
     @State private var adding = false
     @State private var search = ""
+    /// Unless there is plenty of room, the field takes the place of the platforms while it is in use.
+    @State private var searching = false
+    @State private var slide = SideShift()
     /// Leads to the suggestions.
     let suggest: () -> Void
 
@@ -19,35 +22,46 @@ struct LiveWallView: View {
         }
     }
 
+    /// All of them, then every platform someone is followed on.
+    private var stops: [Platform?] { [nil] + Platform.allCases.filter { one in store.streamers.contains { $0.platform == one.rawValue } } }
+
     var body: some View {
         // Without a part of their own, rooms with a recording stand among those who are away, so that nobody goes missing.
         let apart = preferences.options.showReplays, live = few(shown(store.live)), replays = apart ? shown(store.replays) : []
         let offline = shown(apart ? store.offline : store.away)
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 34) {
-                WallHead(platform: $platform, search: $search).padding(.bottom, -18)
-                if !store.failed.isEmpty { trouble }
-                if store.streamers.isEmpty { welcome } else if !live.isEmpty || search.isEmpty {
-                    Zone(.live, after: replays.isEmpty ? Trace.rest.color : Trace.replay.color, gap: 34) {
-                        ComicHeading("正在直播", "dot.radiowaves.left.and.right", live.count, .orange)
-                        if live.isEmpty { empty } else { Cards(list: live) }
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 34) {
+                    WallHead(stops: stops, platform: $platform, search: $search, searching: $searching).padding(.bottom, -18)
+                    Group {
+                        if !store.failed.isEmpty { trouble }
+                        if store.streamers.isEmpty { welcome } else if !live.isEmpty || search.isEmpty {
+                            Zone(.live, after: replays.isEmpty ? Trace.rest.color : Trace.replay.color, gap: 34) {
+                                ComicHeading("正在直播", "dot.radiowaves.left.and.right", live.count, .orange)
+                                if live.isEmpty { empty } else { Cards(list: live) }
+                            }
+                        }
+                        if !replays.isEmpty {
+                            Zone(.replay, before: live.isEmpty && !search.isEmpty ? nil : Trace.live.color, after: Trace.rest.color, gap: 34) {
+                                ComicHeading("回放", "play.circle", replays.count, Comic.purple)
+                                Cards(list: replays)
+                            }
+                        }
+                        if !offline.isEmpty {
+                            Zone(.rest, before: replays.isEmpty ? Trace.live.color : Trace.replay.color, gap: 34) {
+                                ComicHeading("未开播", "moon.fill", offline.count, Comic.blue)
+                                SmallGrid(list: offline)
+                            }
+                        }
                     }
+                    .slides(slide)
                 }
-                if !replays.isEmpty {
-                    Zone(.replay, before: live.isEmpty && !search.isEmpty ? nil : Trace.live.color, after: Trace.rest.color, gap: 34) {
-                        ComicHeading("回放", "play.circle", replays.count, Comic.purple)
-                        Cards(list: replays)
-                    }
-                }
-                if !offline.isEmpty {
-                    Zone(.rest, before: replays.isEmpty ? Trace.live.color : Trace.replay.color, gap: 34) {
-                        ComicHeading("未开播", "moon.fill", offline.count, Comic.blue)
-                        SmallGrid(list: offline)
-                    }
-                }
+                .padding(.horizontal, theme.edge).padding(.top, 6).padding(.bottom, theme.edge)
+                .id(0).animation(still ? nil : .snappy(duration: 0.35), value: (live + replays + offline).map { $0.id + ($0.favourite ? "*" : "") })
             }
-            .padding(.horizontal, theme.edge).padding(.top, 6).padding(.bottom, theme.edge)
-            .animation(still ? nil : .snappy(duration: 0.35), value: (live + replays + offline).map { $0.id + ($0.favourite ? "*" : "") })
+            .modifier(WallTurns(slide: slide, stops: stops, searching: searching, platform: $platform))
+            // Every platform begins at its top, where the row shows which one it is. A `ScrollPosition` would hold the page to the part in sight whenever the list changes.
+            .onChange(of: platform) { reader.scrollTo(0, anchor: .top) }
         }
         .measuresCards()
         .background { Rings().ignoresSafeArea() }
@@ -111,15 +125,29 @@ struct LiveWallView: View {
     }
 }
 
+/// Swiping sideways goes from platform to platform, in the order they have at the top.
+private struct WallTurns: ViewModifier {
+    @Environment(\.cardRoom) private var room
+    let slide: SideShift, stops: [Platform?], searching: Bool
+    @Binding var platform: Platform?
+
+    func body(content: Content) -> some View {
+        let at = stops.firstIndex(of: platform) ?? 0
+        // While the field has taken the place of the platforms, nothing would show which one is chosen.
+        let shown = room == .wide || !searching
+        content.turns(slide, back: shown && at > 0, on: shown && at + 1 < stops.count) { platform = stops[at + $0] }
+    }
+}
+
 /// Name, platforms and search in one line.
 private struct WallHead: View {
     @Environment(\.theme) private var theme
     @Environment(\.cardRoom) private var room
     @Environment(\.accessibilityReduceMotion) private var still
+    let stops: [Platform?]
     @Binding var platform: Platform?
     @Binding var search: String
-    /// Unless there is plenty of room, the field takes the place of the platforms while it is in use.
-    @State private var searching = false
+    @Binding var searching: Bool
     @State private var opening = false
     private let store = RoomStore.shared
 
@@ -145,14 +173,17 @@ private struct WallHead: View {
     }
 
     private var filters: some View {
-        let used = Platform.allCases.filter { candidate in store.streamers.contains { $0.platform == candidate.rawValue } }
-        return ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                chip("全部", nil, store.live.count)
-                ForEach(used) { item in chip(item.name, item, store.live.count { $0.key?.platform == item }) }
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(stops, id: \.self) { item in chip(item?.name ?? "全部", item, item == nil ? store.live.count : store.live.count { $0.key?.platform == item }).id(item) }
+                }
             }
+            .scrollIndicators(.hidden)
+            // The chosen one may be out of sight after a swipe.
+            .onChange(of: platform) { withAnimation(still ? nil : .snappy(duration: 0.3)) { reader.scrollTo(platform, anchor: .center) } }
+            .onAppear { if platform != nil { reader.scrollTo(platform, anchor: .center) } }
         }
-        .scrollIndicators(.hidden)
     }
 
     private func chip(_ name: String, _ item: Platform?, _ count: Int) -> some View {
@@ -168,7 +199,7 @@ private struct WallHead: View {
             .foregroundStyle(on ? theme.onAccent : theme.text)
             .background(on ? theme.accent : theme.card, in: .capsule)
         }
-        .buttonStyle(PressStyle()).sensoryFeedback(.selection, trigger: on) { _, now in now }.accessibilityAddTraits(on ? .isSelected : [])
+        .buttonStyle(PressStyle()).sensoryFeedback(.selection, trigger: on) { _, now in now }.accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("platform")
     }
 }
 

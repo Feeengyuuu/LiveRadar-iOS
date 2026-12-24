@@ -794,6 +794,72 @@ final class WatchTests: XCTestCase {
         keep("settings")
     }
 
+    private var platforms: XCUIElementQuery { app.buttons.matching(identifier: "platform") }
+    private func chosen() -> Int? { platforms.allElementsBoundByIndex.firstIndex { $0.isSelected } }
+    private func swipeCards(_ by: CGFloat, height: CGFloat = 0.5, down: CGFloat = 6, _ speed: XCUIGestureVelocity = .default) {
+        let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: by < 0 ? 0.75 : 0.25, dy: height))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: by, dy: down)), withVelocity: speed, thenHoldForDuration: 0.05)
+        sleep(1)
+    }
+
+    /// A swipe on the cards goes to the next platform and back. The first one is the end, scrolling and the row of platforms stay as they are, and no room opens.
+    func testSwipesForPlatforms() {
+        launch()
+        let card = app.buttons.matching(identifier: "card").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        sleep(4)
+        XCTAssertGreaterThan(platforms.count, 2)
+        XCTAssertEqual(chosen(), 0)
+        swipeCards(170)
+        XCTAssertEqual(chosen(), 0, "went on before the first")
+        swipeCards(-40, .slow)
+        XCTAssertEqual(chosen(), 0, "a short swipe was enough")
+        swipeCards(-170)
+        XCTAssertEqual(chosen(), 1, "did not go on")
+        keep("second")
+        swipeCards(-170)
+        XCTAssertEqual(chosen(), 2)
+        keep("third")
+        swipeCards(170); swipeCards(170)
+        XCTAssertEqual(chosen(), 0, "did not go back")
+        XCTAssertFalse(app.buttons["画面"].exists, "a room opened")
+        // Mostly upwards is scrolling.
+        let before = card.frame.minY
+        swipeCards(-60, height: 0.7, down: -260)
+        XCTAssertEqual(chosen() ?? 0, 0, "scrolling went on")
+        XCTAssertTrue(!card.exists || card.frame.minY < before - 60, "did not scroll")
+        // From further down, the platforms come back into sight.
+        app.swipeUp()
+        swipeCards(-170)
+        XCTAssertEqual(chosen(), 1)
+        XCTAssertTrue(platforms.element(boundBy: 1).isHittable, "the platforms are out of sight")
+    }
+
+    /// The last platform is the end. From its short page a search begins at the top of all of them, and a swipe then neither goes on nor opens a room.
+    func testLastPlatform() {
+        launch()
+        XCTAssertTrue(app.buttons.matching(identifier: "card").firstMatch.waitForExistence(timeout: 20))
+        sleep(4)
+        let last = platforms.count - 1
+        for _ in 0..<last { swipeCards(-170) }
+        XCTAssertEqual(chosen(), last)
+        XCTAssertTrue(platforms.element(boundBy: last).isHittable, "the chosen one is out of sight")
+        swipeCards(-170)
+        XCTAssertEqual(chosen(), last, "went past the last")
+        keep("last")
+        // Without the platforms in sight there is nothing to go through.
+        if button("搜索").exists {
+            button("搜索").tap()
+            sleep(1)
+            XCTAssertTrue(button("取消").isHittable, "the page did not begin at its top")
+            swipeCards(-170, height: 0.4)
+            XCTAssertFalse(app.buttons["画面"].exists, "a swipe opened a room")
+            button("取消").tap()
+            sleep(1)
+            XCTAssertEqual(chosen(), 0, "went on while searching")
+        }
+    }
+
     /// The moons go round the lamp in the corner, and a shooting star comes by. Pictures in a row show both.
     func testSky() {
         launch("-stars", "YES")
