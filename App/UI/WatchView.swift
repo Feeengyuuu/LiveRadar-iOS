@@ -13,6 +13,10 @@ struct WatchView: View {
     @State private var danmakuSheet = false
     @State private var site = false
     @State private var topBar: CGFloat = 60
+    /// The controls below take two rows where there is little room.
+    @State private var bottomBar: CGFloat = 58
+    /// The pause button is in the lower of the two rows.
+    @State private var lowPlay = false
     @State private var hasPicture = false
     /// Full screen chosen by hand, on screens too square for turning the device to mean anything.
     @State private var chosen: Bool?
@@ -230,7 +234,7 @@ struct WatchView: View {
                 if preferences.options.captions.on, !over {
                     CaptionView(captions: session.captions, size: full ? preferences.options.captions.size : preferences.options.captions.size * 0.8)
                         .frame(maxWidth: 760).padding(.horizontal, 16).padding(.leading, inside.leading).padding(.trailing, inside.trailing)
-                        .padding(.bottom, inside.bottom + (controls && !desk ? 64 : 12)).frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, controls && !desk ? bottomBar + 6 : inside.bottom + 12).frame(maxHeight: .infinity, alignment: .bottom)
                         .animation(still ? nil : .spring(duration: 0.32, bounce: 0.1), value: controls)
                 }
                 // The card's picture carries the opening until the stream has one of its own.
@@ -270,7 +274,7 @@ struct WatchView: View {
         VStack(alignment: .leading, spacing: 0) {
             TributeDock(session: session).padding(.top, controls ? topBar : inside.top + 12)
             Spacer(minLength: 0)
-            GiftTray(session: session).padding(.bottom, inside.bottom + (controls ? 66 : 48))
+            GiftTray(session: session).padding(.bottom, controls ? bottomBar + 8 : inside.bottom + 48)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inside.leading + 14)
         .animation(still ? nil : .spring(duration: 0.32, bounce: 0.1), value: controls)
@@ -327,10 +331,12 @@ struct WatchView: View {
                 Spacer(minLength: 0)
                 bottomRow(full: full, always: always, desk: false).sealed
                 .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8 + inside.bottom)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBar = $0 }
+                .onPreferenceChange(LowPlay.self) { [$lowPlay] low in $lowPlay.wrappedValue = low }
                 .modifier(Slide(shown: controls, from: 14))
             }
             .padding(.leading, inside.leading).padding(.trailing, inside.trailing)
-            if session.phase == .playing || session.phase == .paused {
+            if !lowPlay, session.phase == .playing || session.phase == .paused {
                 playButton(large: true)
                 .modifier(Slide(shown: controls, from: 0)).transition(.scale(scale: 0.8).combined(with: .opacity))
             }
@@ -385,7 +391,11 @@ struct WatchView: View {
                     HStack(spacing: 8) { tools; if writes { round(.write, "写弹幕", write) }; Spacer(minLength: 0); picks(full: true); ends(full: true, always: always) }.sealed
                     VStack(spacing: 8) {
                         HStack(spacing: 8) { if writes { writeField } else { Spacer(minLength: 0) }; picks(full: true) }
-                        HStack(spacing: 8) { tools; Spacer(minLength: 0); ends(full: true, always: always) }
+                        // Two rows leave the caption only the middle of the picture, so the pause button comes down where it fits.
+                        ViewThatFits(in: .horizontal) {
+                            lowerRow(always: always, play: true).preference(key: LowPlay.self, value: true)
+                            lowerRow(always: always, play: false)
+                        }
                     }
                     .sealed
                 }
@@ -400,6 +410,15 @@ struct WatchView: View {
             }
         }
         .padding(.horizontal, desk ? 12 : 0)
+    }
+
+    private func lowerRow(always: Bool, play: Bool) -> some View {
+        HStack(spacing: 8) {
+            tools
+            Spacer(minLength: 0)
+            if play, session.phase == .playing || session.phase == .paused { playButton(large: false); Spacer(minLength: 0) }
+            ends(full: true, always: always)
+        }
     }
 
     @ViewBuilder private var tools: some View {
@@ -560,6 +579,11 @@ struct WatchView: View {
 }
 
 /// Controls come in from their own edge and leave the same way. A new tap turns the movement round wherever it is.
+private struct LowPlay: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 private struct Slide: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var still
     let shown: Bool

@@ -594,6 +594,25 @@ final class WatchTests: XCTestCase {
         XCTAssertFalse(caption.exists)
     }
 
+    /// Beside the chat there is little room, and the controls may take two rows. The caption stands above both.
+    func testCaptionAboveControls() {
+        launch("-hold", "YES", "-fresh", "YES", "-alone", "YES", "-open", "twitch|eslcs", "-caption", "他说这一局一定要赢，不然今天就不下播了|He said they have to win this one or he is not ending the stream")
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 25))
+        captions(true)
+        lay(.landscapeLeft)
+        sleep(3)
+        let caption = app.descendants(matching: .any)["字幕行"].firstMatch
+        for chat in ["显示聊天", "收起聊天"] {
+            if button(chat).exists { press(chat); sleep(2) }
+            XCTAssertTrue(caption.waitForExistence(timeout: 4))
+            keep("caption \(chat)")
+            for name in ["写弹幕", "重新载入"] { XCTAssertLessThanOrEqual(caption.frame.maxY, button(name).frame.minY, "\(chat): \(name)") }
+            XCTAssertFalse(caption.frame.intersects(button("暂停").frame), chat)
+        }
+        captions(false)
+        lay(.portrait)
+    }
+
     /// Held sideways, a large screen is full screen already, so only the chat button is left.
     func testSidewaysNeedsNoFullScreen() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .phone)
