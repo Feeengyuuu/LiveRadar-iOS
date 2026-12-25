@@ -41,6 +41,19 @@ import RadarKit
         } else if !Self.fresh, let url = Bundle.main.url(forResource: "Streamers", withExtension: "json"), let data = try? Data(contentsOf: url) {
             streamers = (try? StreamerList.read(data)) ?? []
         }
+        #if DEBUG
+        // `-list "platform|id,platform|id*|name"` follows just these, the ones with a star as favourites. For pictures that are shown to others.
+        if let text = UserDefaults.standard.string(forKey: "list") {
+            streamers = text.split(separator: ",").compactMap { one in
+                let part = one.split(separator: "|").map(String.init)
+                guard part.count > 1, let platform = Platform(rawValue: part[0]) else { return nil }
+                let id = part[1].replacingOccurrences(of: "*", with: "")
+                var streamer = Streamer(RoomKey(platform, id), name: part.count > 2 ? part[2] : id)
+                streamer.favourite = id != part[1]
+                return streamer
+            }
+        }
+        #endif
         // The last known answers make the first screen useful before the network replies.
         if let data = try? Data(contentsOf: file("status.json")), let saved = try? JSONDecoder().decode([String: RoomStatus].self, from: data) { status = saved }
     }

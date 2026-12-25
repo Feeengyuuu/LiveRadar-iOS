@@ -282,31 +282,151 @@ final class WatchTests: XCTestCase {
         keep("from the list")
     }
 
-    /// The pictures of the README: official channels and made-up viewers, and nobody's own list.
-    func testReadmePictures() {
-        launch("-fresh", "YES")
+    // MARK: the pictures of the README
+
+    /// Official channels only, and nobody's own list.
+    private static let channels = "twitch|bobross*|BobRoss,douyu|288016|英雄联盟赛事,huya|660000|虎牙英雄联盟赛事,bilibili|21144080|哔哩哔哩王者荣耀赛事,twitch|eslcs|ESLCS,huya|660002|王者荣耀赛事,"
+        + "bilibili|22908869|无畏契约赛事,twitch|gamesdonequick|GamesDoneQuick,douyu|100|斗鱼吃鸡赛事,bilibili|5555|第五人格赛事,kick|eslcs|ESLCS,"
+        + "bilibili|7734200|哔哩哔哩英雄联盟赛事,bilibili|1|哔哩哔哩直播,douyu|6867600|斗鱼吃鸡活动,twitch|riotgames,twitch|monstercat,twitch|chess,twitch|rocketleague,twitch|warframe,youtube|@SpaceX,youtube|@LCK"
+    private static let viewers = "海盐汽水=这个颜色好舒服|路过的猫=晚上好呀|北极星=小树画得真好看|三分糖=边吃饭边看|月球车=今天也来了|小鱼干=好治愈|南极企鹅=我也想学画画|一颗糖=这片湖太美了"
+    private static let fans = "海盐汽水=这波配合太漂亮了|路过的猫=晚上好呀|北极星=这枪好稳|三分糖=边吃饭边看|月球车=今天也来了|小鱼干=决胜局了吗|南极企鹅=加油加油|一颗糖=这个残局打得好"
+    private static let words = "This is a sample caption, with its translation below|这是一行示例字幕，下面是它的译文"
+
+    private func show(_ arguments: String...) {
+        app.launchArguments = ["-mute", "YES", "-scratch", "YES", "-fresh", "YES", "-alone", "YES", "-rank", "5"] + arguments
+        app.launch()
+    }
+
+    /// Captions stay as they were left the last time.
+    private func captions(_ on: Bool) {
+        let line = app.descendants(matching: .any)["字幕行"].firstMatch
+        guard line.exists != on else { return }
+        press("字幕")
+        let item = app.buttons["显示字幕"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.tap()
+        sleep(1)
+    }
+
+    private var live: XCUIElement { app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS '，直播中'")).firstMatch }
+
+    func testReadmeHome() {
+        show("-list", Self.channels, "-hold", "YES")
+        XCTAssertTrue(live.waitForExistence(timeout: 25))
+        sleep(9)
+        keep("home")
+        app.buttons.matching(NSPredicate(format: "identifier == 'card' AND label CONTAINS 'BobRoss'")).firstMatch.tap()
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 20))
+        sleep(6)
+        press("返回")
+        XCTAssertTrue(app.buttons["mini"].firstMatch.waitForExistence(timeout: 5))
+        sleep(5)
+        keep("home corner")
+        button("关闭小窗").tap()
+        for page in 1...3 { app.swipeUp(velocity: 500); sleep(3); keep("home below \(page)") }
+        app.terminate()
+        show("-list", Self.channels, "-tab", "2")
+        choose("深色")
+        app.buttons["直播"].firstMatch.tap()
+        XCTAssertTrue(live.waitForExistence(timeout: 25))
+        sleep(9)
+        keep("home dark")
+        app.buttons["设置"].firstMatch.tap()
+        choose("跟随系统")
+        app.terminate()
+        show()
         XCTAssertTrue(app.buttons["看看谁在播"].firstMatch.waitForExistence(timeout: 10))
         sleep(2)
-        keep("1 welcome")
-        app.buttons["看看谁在播"].firstMatch.tap()
-        XCTAssertTrue(app.buttons.matching(identifier: "suggestion").firstMatch.waitForExistence(timeout: 25))
+        keep("welcome")
+    }
+
+    func testReadmePlayer() {
+        show("-hold", "YES", "-open", "twitch|bobross", "-sample", Self.viewers)
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 25))
+        captions(false)
+        for step in 1...3 { sleep(5); keep("player \(step)") }
+        press("弹幕设置")
+        sleep(2)
+        keep("comment settings")
+        app.terminate()
+        // Without the controls, which cover much of a small screen.
+        show("-open", "twitch|eslcs", "-sample", Self.fans, "-caption", Self.words)
+        XCTAssertTrue(button("暂停").waitForExistence(timeout: 25))
+        captions(true)
+        sleep(6)
+        for step in 1...2 { sleep(5); keep("captions \(step)") }
+        lay(.landscapeLeft)
+        sleep(3)
+        if !button("显示聊天").exists, !button("收起聊天").exists { touchPicture(); sleep(1) }
+        if button("收起聊天").exists { press("收起聊天") }
+        sleep(6)
+        for step in 1...4 { sleep(4); keep("wide \(step)") }
+        lay(.portrait)
+        sleep(2)
+        captions(false)
+    }
+
+    func testReadmeTogether() {
+        show("-together", "douyu|288016,huya|660000,twitch|eslcs,twitch|bobross", "-sample", Self.fans)
+        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: 3).waitForExistence(timeout: 20))
+        if button("一大几小").exists { press("一大几小") }
+        if button("显示聊天").exists { press("显示聊天") }
+        for step in 1...2 { sleep(12); keep("together large \(step)") }
+        if !button("平分画面").exists { app.buttons.matching(identifier: "tile").firstMatch.tap(); sleep(1) }
+        press("平分画面")
+        if button("收起聊天").exists { press("收起聊天") }
+        lay(.landscapeLeft)
+        for step in 1...4 { sleep(7); keep("together wide \(step)") }
+        lay(.portrait)
+    }
+
+    func testReadmeFolded() throws {
+        try XCTSkipUnless(opened, "only on a folding phone, with HINGE=90 or 180")
+        show("-hold", "YES", "-open", "twitch|bobross", "-sample", Self.viewers)
+        XCTAssertTrue(app.buttons["画面"].firstMatch.waitForExistence(timeout: 20))
+        sleep(8)
+        if button("显示聊天").exists { press("显示聊天"); sleep(2) }
+        for step in 1...3 { sleep(5); keep("room \(step)") }
+        guard ProcessInfo.processInfo.environment["HINGE"] != "90" else { return }
+        lay(.landscapeLeft)
+        sleep(4)
+        for step in 1...2 { sleep(5); keep("room wide \(step)") }
+        app.terminate()
+        lay(.portrait)
+        show("-list", Self.channels)
+        XCTAssertTrue(live.waitForExistence(timeout: 25))
+        sleep(9)
+        keep("home")
+    }
+
+    func testReadmeMore() {
+        show("-tab", "3")
+        XCTAssertTrue(app.buttons["搜索和全部"].firstMatch.waitForExistence(timeout: 25))
         app.buttons["搜索和全部"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["赛事"].waitForExistence(timeout: 5))
-        sleep(3)
-        keep("3 matches")
+        sleep(5)
+        keep("matches")
+        app.buttons["体育"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["NBA"].firstMatch.waitForExistence(timeout: 25))
+        sleep(4)
+        keep("sports")
         app.terminate()
-        launch("-fresh", "YES", "-rank", "5", "-together", "douyu|288016,huya|660000,twitch|eslcs,twitch|bobross")
-        XCTAssertTrue(app.buttons.matching(identifier: "tile").element(boundBy: 3).waitForExistence(timeout: 20))
-        if button("收起聊天").waitForExistence(timeout: 3) { button("收起聊天").tap() }
-        lay(.landscapeLeft)
-        // The advertisements at the start of a room take their time.
-        for step in 1...4 { sleep(18); keep("4 together \(step)") }
-        lay(.portrait)
-        app.terminate()
-        launch("-gallery", "YES")
+        show("-gallery", "YES")
         XCTAssertTrue(app.descendants(matching: .any)["醒目留言"].firstMatch.waitForExistence(timeout: 20))
         sleep(5)
-        keep("6 gifts")
+        for page in 1...3 { keep("gifts \(page)"); app.swipeUp(velocity: 700); sleep(2) }
+        app.terminate()
+        // Made-up weeks. The first start gives the channels their names and faces.
+        show("-tab", "2", "-stats", "YES", "-list", Self.channels)
+        sleep(3)
+        keep("settings")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '观看统计'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["total"].firstMatch.waitForExistence(timeout: 5))
+        sleep(2)
+        keep("statistics")
+        app.swipeUp()
+        sleep(2)
+        keep("statistics below")
     }
 
     /// The pictures of the film: made-up viewers in the room that ROOM names, half open.
@@ -804,18 +924,20 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(mini.waitForNonExistence(timeout: 3))
     }
 
+    /// On the settings page.
+    private func choose(_ name: String) {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '主题'")).firstMatch
+        for _ in 0..<5 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+        row.tap()
+        let item = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.tap()
+        sleep(1)
+    }
+
     /// The theme changes at once and back again.
     func testThemes() {
         launch("-tab", "2")
-        func choose(_ name: String) {
-            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '主题'")).firstMatch
-            for _ in 0..<5 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
-            row.tap()
-            let item = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 4))
-            item.tap()
-            sleep(1)
-        }
         choose("深色")
         keep("dark settings")
         app.buttons["直播"].firstMatch.tap()
