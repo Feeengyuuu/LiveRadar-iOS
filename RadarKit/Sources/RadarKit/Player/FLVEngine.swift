@@ -77,6 +77,8 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     private var needsKey = true, running = false
     private var firstVideo: Double?, videoEnd = 0.0, audioEnd = 0.0, audioNext: Double?
     private var queued = [(time: Double, sample: CMSampleBuffer)]()
+    /// The pictures from the last whole one before the clock on, and whether the renderer gets new ones as they come.
+    private var frames = [(time: Double, key: Bool, sample: CMSampleBuffer)](), sending = false
     private var first = 1.2, chase = Chase(floor: 0.5, top: 1.05, captions: 2)
     /// What to collect before going on. A line that ran dry gets more.
     private var target: Double { first + chase.cushion + grain }
@@ -211,6 +213,8 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
         audioEnd = 0
         audioNext = nil
         queued = []
+        frames = []
+        sending = false
         stats = EngineStats()
         windowBytes = 0
         windowFrames = 0
@@ -315,7 +319,8 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             guard !data.isEmpty, let sample = Samples.video(data, videoFormat, dts: stamp(time), pts: stamp(shown), key: key) else { return }
             if firstVideo == nil { firstVideo = shown }
             if opened == nil { opened = shown; stampPiece() }
-            picture.enqueue(sample)
+            frames.append((shown, key, sample))
+            if sending { picture.enqueue(sample) }
             videoEnd = max(videoEnd, shown)
             windowFrames += 1
         case .audio(let dts, let data):
@@ -372,6 +377,7 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
         recover()
         let current = clock.currentTime().seconds.finite
         if let first = queued.first, first.time < current - 1 { queued.removeAll { $0.time < current } }
+        if running, let whole = Samples.whole(frames.map { ($0.time, $0.key) }, before: current), whole > 0 { frames.removeFirst(whole) }
         if running {
             if current > moved.to + 0.01 || current < moved.to { moved = (current, now) } else if now - moved.at > 0.7 {
                 // It is meant to run and does not.
@@ -410,7 +416,9 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             lastReady = ready
             if growing, now - burst < 1.2 { return }
         }
-        self.start(at: max(from, ready - target))
+        let time = max(from, ready - target)
+        if !sending || time > current + 0.05 { show(from: time) }
+        self.start(at: time)
         set(.playing)
     }
 
@@ -428,7 +436,16 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
         sound.flush()
         queued.removeAll { $0.time < time }
         for item in queued { sound.enqueue(item.sample) }
+        if time > clock.currentTime().seconds.finite + 0.05 { show(from: time) }
         start(at: time)
+    }
+
+    /// The pictures before this moment are needed to make the later ones, but nobody should see them: the renderer would rush through them.
+    private func show(from time: Double) {
+        if sending { picture.flush() }
+        sending = true
+        if let whole = Samples.whole(frames.map { ($0.time, $0.key) }, before: time) { frames.removeFirst(whole) }
+        for frame in frames { picture.enqueue(frame.time < time - 0.001 ? Samples.unseen(frame.sample) : frame.sample) }
     }
 
     private func speed(_ next: Float) {

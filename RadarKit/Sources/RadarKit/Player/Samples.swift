@@ -125,6 +125,16 @@ enum Samples {
         return sample
     }
 
+    /// The same picture, to be decoded for the sake of those after it and not shown.
+    static func unseen(_ sample: CMSampleBuffer) -> CMSampleBuffer {
+        guard let copy = try? CMSampleBuffer(copying: sample), let list = CMSampleBufferGetSampleAttachmentsArray(copy, createIfNecessary: true) as? [NSMutableDictionary] else { return sample }
+        list.first?[kCMSampleAttachmentKey_DoNotDisplay as NSString] = true
+        return copy
+    }
+
+    /// Where decoding has to begin for the picture at `time`: the last whole one until then. Nil when there is none.
+    static func whole(_ pictures: [(time: Double, key: Bool)], before time: Double) -> Int? { pictures.lastIndex { $0.key && $0.time <= time + 0.001 } }
+
     static func audio(_ data: [UInt8], _ format: CMAudioFormatDescription, pts: CMTime) -> CMSampleBuffer? {
         guard let block = block(data) else { return nil }
         var packet = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(data.count)), sample: CMSampleBuffer?

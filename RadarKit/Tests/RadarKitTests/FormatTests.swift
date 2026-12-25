@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import Testing
 @testable import RadarKit
@@ -131,6 +132,12 @@ private let head: [UInt8] = [0x46, 0x4C, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]
         #expect(Samples.format(.h264, other.sets, length: 4) != nil)
         #expect(Samples.renewed(opening.sets, by: unit([0x65, 9, 9]), .h264, length: 4) == opening.sets)
         #expect(Samples.renewed(opening.sets, by: [0, 0, 9, 9, 7], .h264, length: 4) == opening.sets)
+        // What came before the place where a room is joined is decoded and not shown, and the one that is kept for a skip stays as it was.
+        let sample = Samples.video(unit([0x65, 9, 9]), Samples.format(.h264, opening.sets, length: 4)!, dts: .zero, pts: .zero, key: false)!, unseen = Samples.unseen(sample)
+        func hidden(_ one: CMSampleBuffer) -> Bool { ((CMSampleBufferGetSampleAttachmentsArray(one, createIfNecessary: true) as? [NSDictionary])?.first?[kCMSampleAttachmentKey_DoNotDisplay as NSString] as? Bool) ?? false }
+        #expect(hidden(unseen) && !hidden(sample) && unseen.presentationTimeStamp == sample.presentationTimeStamp)
+        let run0 = [(time: 1.0, key: true), (1.5, false), (2.0, true), (2.5, false)]
+        #expect(Samples.whole(run0, before: 1.9) == 0 && Samples.whole(run0, before: 2) == 2 && Samples.whole(run0, before: 9) == 2 && Samples.whole(run0, before: 0.5) == nil)
         // A room that shows its own videos is joined in the middle, except in the last seconds.
         let file = try JSON(data: Data(#"{"quality":64,"durl":[{"length":100000,"url":"https://a.example/v.mp4","backup_url":["https://b.example/v.mp4"]}]}"#.utf8))
         let parts = try JSON(data: Data(#"{"timelength":100000,"dash":{"video":[{"id":32,"codecs":"hev1.1","width":852,"height":480,"baseUrl":"https://a.example/h","SegmentBase":{"Initialization":"0-9","indexRange":"10-99"}},{"id":32,"codecs":"avc1.64001F","width":852,"height":480,"bandwidth":5,"baseUrl":"https://a.example/p","backupUrl":["https://b.example/p"],"SegmentBase":{"Initialization":"0-9","indexRange":"10-99"}}],"audio":[{"codecs":"mp4a.40.2","bandwidth":2,"baseUrl":"https://a.example/s","SegmentBase":{"Initialization":"0-9","indexRange":"10-99"}}]}}"#.utf8))
