@@ -219,7 +219,11 @@ struct FragmentSound {
 
 /// Listens to a playlist by itself, because the system player does not hand out the sound of one.
 public enum PlaylistSound {
-    struct Piece: Equatable { let number: Int, url: URL, date: Double, map: URL? }
+    struct Piece: Equatable {
+        let number: Int, url: URL, date: Double, map: URL?
+        /// Twitch puts these in the place of the stream.
+        var ad = false
+    }
 
     /// Packets are stamped with the wall clock of the broadcast, in seconds since 1970.
     public static func packets(_ url: URL, headers: [String: String]) -> AsyncThrowingStream<[SoundPacket], any Error> { packets(headers: headers) { url } }
@@ -276,9 +280,11 @@ public enum PlaylistSound {
     }
 
     static func pieces(_ text: String, at url: URL) -> [Piece] {
-        var number = 0, date: Double?, length = 2.0, map: URL?, out = [Piece]()
+        var number = 0, date: Double?, length = 2.0, map: URL?, out = [Piece](), ad = false
+        // Only then does the title of a piece tell what it is.
+        let mixed = text.contains(#"CLASS="twitch-stitched-ad""#)
         func add(_ address: String) {
-            if let date, let whole = URL(string: address, relativeTo: url)?.absoluteURL { out.append(Piece(number: number, url: whole, date: date, map: map)) }
+            if let date, let whole = URL(string: address, relativeTo: url)?.absoluteURL { out.append(Piece(number: number, url: whole, date: date, map: map, ad: ad)) }
             date = date.map { $0 + length }
             number += 1
         }
@@ -286,7 +292,7 @@ public enum PlaylistSound {
             if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") { number = Int(line.dropFirst(22)) ?? 0 }
             else if line.hasPrefix("#EXT-X-PROGRAM-DATE-TIME:") { date = isoDate(String(line.dropFirst(25)))?.timeIntervalSince1970 ?? date }
             else if line.hasPrefix("#EXT-X-MAP:") { map = line.firstMatch(#"URI="([^"]*)""#).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL } }
-            else if line.hasPrefix("#EXTINF:") { length = Double(line.dropFirst(8).prefix { $0 != "," }) ?? length }
+            else if line.hasPrefix("#EXTINF:") { length = Double(line.dropFirst(8).prefix { $0 != "," }) ?? length; ad = mixed && !line.hasSuffix(",live") }
             else if let early = ["#EXT-X-TWITCH-PREFETCH:", "#EXT-X-PREFETCH:"].first(where: line.hasPrefix) { add(String(line.dropFirst(early.count))) }
             else if !line.hasPrefix("#") { add(line) }
         }

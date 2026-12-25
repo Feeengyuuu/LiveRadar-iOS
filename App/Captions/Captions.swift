@@ -42,6 +42,9 @@ struct CaptionOptions: Codable, Equatable {
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private var lines = CaptionLines()
     @ObservationIgnored private var translated: [Int: (from: String, text: String)] = [:]
+    @ObservationIgnored private var trail = Trail()
+    /// Told every few words how late they come, and nil once nothing listens any more. The picture can then wait a little for them.
+    @ObservationIgnored var onLate: ((Double?) -> Void)?
     /// Pairs of languages the system was already asked to fetch in this room.
     @ObservationIgnored private var asked = Set<String>()
     @ObservationIgnored private var lost: (any Error)?
@@ -83,6 +86,8 @@ struct CaptionOptions: Codable, Equatable {
         request = nil
         lines = CaptionLines()
         translated = [:]
+        trail = Trail()
+        onLate?(nil)
     }
 
     /// The system finished asking about, or fetching, a translation.
@@ -139,7 +144,7 @@ struct CaptionOptions: Codable, Equatable {
             let translating = Task { [weak self] in if let target = setup.target { await self?.translate(setup.language.written, target, feed.position) } }
             var broken: (any Error)?
             await withTaskCancellationHandler {
-                do { for try await words in heard { if Task.isCancelled { break }; lines.take(words); note = nil } } catch { broken = error }
+                do { for try await words in heard { if Task.isCancelled { break }; lines.take(words); note = nil; time(words, feed.position()) } } catch { broken = error }
             } onCancel: { feeding.cancel(); showing.cancel(); translating.cancel(); Task { await listener.stop() } }
             feeding.cancel()
             showing.cancel()
@@ -154,6 +159,11 @@ struct CaptionOptions: Codable, Equatable {
             throw error
         }
         await listener.stop()
+    }
+
+    private func time(_ heard: Heard, _ position: Double?) {
+        guard !heard.final, let end = heard.words.last?.end, let position, let late = trail.heard(end, at: position) else { return }
+        onLate?(late)
     }
 
     private func show(at position: Double?, _ setup: Setup) {

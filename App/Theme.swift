@@ -155,6 +155,7 @@ enum Icon: String {
     case quality = "sparkles.tv"
     case cellular = "cellularbars"
     case wifi = "wifi"
+    case catching = "forward.fill"
     case buffer = "gauge.with.dots.needle.33percent"
     case scale = "aspectratio"
     case background = "speaker.wave.2"

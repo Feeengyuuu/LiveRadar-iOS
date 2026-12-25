@@ -100,6 +100,8 @@ public struct StreamSource: Sendable, Hashable {
     public enum Kind: Sendable, Hashable {
         /// Continuous FLV over HTTP, played by FLVEngine.
         case flv
+        /// A playlist that names its next pieces early, played by FLVEngine while they are being made.
+        case pieces
         /// Played by AVPlayer.
         case hls
         /// A recording, played by AVPlayer from `start`.

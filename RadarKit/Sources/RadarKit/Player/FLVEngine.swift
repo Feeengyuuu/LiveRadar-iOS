@@ -12,6 +12,12 @@ public struct EngineStats: Sendable, Equatable {
     public var received = 0
     /// Seconds behind the moment the platform received the picture, where the stream says so.
     public var behind: Double?
+    /// Seconds that could be skipped to be as close to live as the line allows.
+    public var spare = 0.0
+    /// How fast it plays. Above 1 it is catching up.
+    public var rate = 1.0
+    /// The platform has an advertisement in place of the stream.
+    public var ad = false
     /// Pictures are arriving but cannot be shown, and the engine is trying to put that right.
     public var repairing = false
     public init() {}
@@ -22,7 +28,7 @@ public enum EngineState: Sendable, Equatable {
     case ended(String)
 }
 
-/// Plays a continuous FLV stream with the system's hardware decoders.
+/// Plays a continuous FLV stream, or the pieces of a playlist while they are being made, with the system's hardware decoders.
 ///
 /// Compressed samples go straight to the system renderers, which also makes
 /// picture in picture available. All work happens on one private queue.
@@ -49,7 +55,14 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     }()
 
     // Everything below belongs to `queue`.
-    private var task: URLSessionDataTask?
+    private var task: URLSessionDataTask?, feed: Task<Void, Never>?
+    /// Rises with every stream, so that what belongs to an older one can be told apart.
+    private var turn = 0
+    private var pieces = TransportDemuxer()
+    /// When the pictures from a point of the clock on were taken, and how far the platform's clock is ahead.
+    private var dates = [(time: Double, date: Double)](), skew = 0.0
+    /// The same for the piece that is arriving, and whether the platform's own stamps are there to go by.
+    private var opened: Double?, dated: Double?, exact = false
     private var demuxer = FLVDemuxer()
     private var timeline = Timeline()
     private var ticker: DispatchSourceTimer?
@@ -64,8 +77,14 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     private var needsKey = true, running = false
     private var firstVideo: Double?, videoEnd = 0.0, audioEnd = 0.0, audioNext: Double?
     private var queued = [(time: Double, sample: CMSampleBuffer)]()
-    private var target = 1.2, baseTarget = 1.2
-    private var lastData = 0.0, rate: Float = 0, steadySince = 0.0
+    private var first = 1.2, chase = Chase(floor: 0.5, top: 1.05, captions: 2)
+    /// What to collect before going on. A line that ran dry gets more.
+    private var target: Double { first + chase.cushion + grain }
+    /// What comes at once has to last until the next lot.
+    private var grain = 0.0
+    private var lastData = 0.0, rate: Float = 0
+    /// Where the clock was when it last went on, and when that was.
+    private var moved = (to: 0.0, at: 0.0)
     private var stats = EngineStats(), windowStart = 0.0, windowBytes = 0, windowFrames = 0
     private var ear: (@Sendable (SoundPacket) -> Void)?
     private var origin = 0.0, burst = 0.0, lastReady = 0.0
@@ -87,12 +106,12 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     }
 
     /// Starts, or replaces, the stream. The last picture stays until the new one is ready.
-    /// `buffer` is how many seconds to collect before showing anything.
-    public func open(_ source: StreamSource, buffer: Double = 1.2) {
+    /// `buffer` is how many seconds to collect before showing anything, `chase` how it then stays close to live.
+    public func open(_ source: StreamSource, buffer: Double = 1.2, chase: Chase = Chase(floor: 0.5, top: 1.05, captions: 2)) {
         queue.async { [self] in
             reset()
-            baseTarget = max(0.4, buffer)
-            target = baseTarget
+            first = max(0.4, buffer)
+            self.chase = chase
             // The clock moves only forward, so each stream starts after the last one.
             burst = 0
             lastReady = 0
@@ -101,8 +120,10 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             for (name, value) in source.headers { request.setValue(value, forHTTPHeaderField: name) }
             lastData = now
             windowStart = now
-            task = session.dataTask(with: request)
-            task?.resume()
+            if source.kind == .pieces { follow(source) } else {
+                task = session.dataTask(with: request)
+                task?.resume()
+            }
             set(.loading)
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + 0.2, repeating: 0.2)
@@ -141,6 +162,16 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     public func listen(_ ear: (@Sendable (SoundPacket) -> Void)?) { queue.async { self.ear = ear } }
     public var position: Double { clock.currentTime().seconds.finite }
 
+    /// How late the captions come, so that they can be given time. Nil when there are none.
+    public func captions(late: Double?) { queue.async { self.chase.captions(late: late) } }
+    /// Goes to live at once, without starting over.
+    public func catchUp() {
+        queue.async { [self] in
+            guard running, let far = chase.now(now) else { return }
+            jump(to: clock.currentTime().seconds.finite + far)
+        }
+    }
+
     public var volume: Float {
         get { sound.volume }
         set { sound.volume = newValue }
@@ -153,8 +184,15 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     private func reset() {
-        task?.cancel()
-        task = nil
+        cut()
+        turn += 1
+        pieces = TransportDemuxer()
+        dates = []
+        opened = nil
+        dated = nil
+        exact = false
+        skew = 0
+        grain = 0
         ticker?.cancel()
         ticker = nil
         demuxer = FLVDemuxer()
@@ -193,6 +231,62 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
         clock.setRate(0, time: clock.currentTime())
     }
 
+    private func cut() {
+        task?.cancel()
+        task = nil
+        feed?.cancel()
+        feed = nil
+    }
+
+    private func follow(_ source: StreamSource) {
+        let mine = turn
+        feed = Task { [weak self] in
+            do {
+                for try await event in PieceFeed.events(source) {
+                    guard let self else { return }
+                    queue.async { if self.turn == mine { self.take(event) } }
+                }
+                self?.over(mine, "直播流结束了")
+            } catch { self?.over(mine, error.localizedDescription) }
+        }
+    }
+
+    private func over(_ mine: Int, _ why: String) { queue.async { if self.turn == mine { self.finish(why) } } }
+
+    private func take(_ event: PieceFeed.Event) {
+        switch event {
+        case .clock(let ahead): skew = ahead
+        case .grain(let seconds): grain = seconds
+        case .ad(let on): stats.ad = on
+        case .begin(let date):
+            opened = nil
+            dated = exact ? nil : date
+        case .bytes(let data):
+            arrived(data)
+            let known = pieces.received != nil
+            do { for packet in try pieces.feed(data) { take(packet) } } catch { finish(error.localizedDescription) }
+            if !known, let date = pieces.received {
+                exact = true
+                dated = date
+                stampPiece()
+            }
+        case .end: for packet in pieces.finish() { take(packet) }
+        }
+    }
+
+    private func stampPiece() {
+        guard let opened, let dated else { return }
+        if dates.last?.time == opened { dates.removeLast() }
+        dates.append((opened, dated))
+        if dates.count > 30 { dates.removeFirst(10) }
+    }
+
+    private func arrived(_ data: Data) {
+        lastData = now
+        windowBytes += data.count
+        stats.received += data.count
+    }
+
     // MARK: packets
 
     private func take(_ packet: FLVPacket) {
@@ -220,6 +314,7 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             let data = Samples.slices(data, codec, length: unitLength)
             guard !data.isEmpty, let sample = Samples.video(data, videoFormat, dts: stamp(time), pts: stamp(shown), key: key) else { return }
             if firstVideo == nil { firstVideo = shown }
+            if opened == nil { opened = shown; stampPiece() }
             picture.enqueue(sample)
             videoEnd = max(videoEnd, shown)
             windowFrames += 1
@@ -264,33 +359,49 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
 
     // MARK: timing
 
+    #if DEBUG
+    private var lagging = 0.0
+    /// For checks: the picture stands still while the stream goes on arriving, so that it is really late afterwards.
+    public func lag(_ seconds: Double) { queue.async { self.lagging = self.now + seconds; self.speed(0) } }
+    #endif
+
     private func tick() {
+        #if DEBUG
+        if now < lagging { return }
+        #endif
         recover()
         let current = clock.currentTime().seconds.finite
         if let first = queued.first, first.time < current - 1 { queued.removeAll { $0.time < current } }
         if running {
+            if current > moved.to + 0.01 || current < moved.to { moved = (current, now) } else if now - moved.at > 0.7 {
+                // It is meant to run and does not.
+                moved.at = now
+                jump(to: current)
+            }
             let left = ready - current
             stats.buffer = max(0, left)
             if left < 0.04 {
                 hold()
-                target = min(5, target + 0.8)
-                steadySince = now
+                chase.dry(now)
                 set(.stalled)
-            } else if left > target + 12 {
-                // Far behind, as after the app was suspended: go back to live.
-                jump(to: ready - target)
-            } else if left > target + 2.5 { speed(1.1) } else if left > target + 0.7 { speed(1.05) } else if left < target + 0.2 { speed(1) }
-            // The extra room taken after a hold-up is given back once the line has been good for a while.
-            if target > baseTarget, now - steadySince > 40 { target = max(baseTarget, target - 0.3); steadySince = now }
+            } else {
+                switch chase.step(now, held: left) {
+                case .play(let rate): speed(Float(rate))
+                case .skip(let far): jump(to: current + far)
+                }
+            }
+            if let known = dates.last(where: { $0.time <= current }) ?? dates.first { stats.behind = max(0, Date().timeIntervalSince1970 + skew - known.date - (current - known.time)) }
+            stats.spare = max(0, chase.spare)
+            stats.rate = Double(rate)
         } else if state == .loading || state == .stalled { begin(current) }
         if now - lastData > 10 { finish("超过 10 秒没有收到画面") }
         report()
     }
 
     private func begin(_ current: Double) {
-        let first = firstVideo ?? (videoFormat == nil && audioEnd > 0 ? origin : nil)
-        guard let first, ready > 0 else { return }
-        let from = state == .stalled ? current : first
+        let start = firstVideo ?? (videoFormat == nil && audioEnd > 0 ? origin : nil)
+        guard let start, ready > 0 else { return }
+        let from = state == .stalled ? current : start
         guard ready - from >= target else { return }
         // Servers open with a burst of history. Wait for its end, briefly, to start close to live.
         if state == .loading {
@@ -299,18 +410,21 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             lastReady = ready
             if growing, now - burst < 1.2 { return }
         }
-        start(at: max(from, ready - target))
+        self.start(at: max(from, ready - target))
         set(.playing)
     }
 
     private func start(at time: Double) {
         running = true
         rate = 1
+        moved = (time, now)
         clock.setRate(1, time: stamp(time))
     }
 
     /// The sound renderer plays its queue in order, so skipping ahead means queueing it again.
+    /// The clock has to stand still for that: a running one stops when the sound is taken away, and for seconds.
     private func jump(to time: Double) {
+        clock.setRate(0, time: clock.currentTime())
         sound.flush()
         queued.removeAll { $0.time < time }
         for item in queued { sound.enqueue(item.sample) }
@@ -351,12 +465,12 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     /// A renderer that refuses every frame reports no error, so the screen would just stay black.
     /// The sound goes on while the picture starts over at the next whole one. Only when that does not help, twice, is the line given up.
     private func check() {
-        let current = task
+        let current = turn
         Task { [weak self] in
             guard let self, let numbers = await picture.videoPerformanceMetrics else { return }
             let all = numbers.totalNumberOfFrames, broken = numbers.numberOfCorruptedFrames
             queue.async { [self] in
-                guard current === task else { return }
+                guard current == turn else { return }
                 // The first count may still hold pictures of the line before.
                 guard let seen, all >= seen.all else {
                     self.seen = (all, broken)
@@ -375,9 +489,8 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     }
 
     private func finish(_ reason: String) {
-        guard task != nil else { return }
-        task?.cancel()
-        task = nil
+        guard task != nil || feed != nil else { return }
+        cut()
         ticker?.cancel()
         ticker = nil
         hold()
@@ -411,9 +524,7 @@ extension FLVEngine: URLSessionDataDelegate {
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard dataTask === task else { return }
-        lastData = now
-        windowBytes += data.count
-        stats.received += data.count
+        arrived(data)
         do { for packet in try demuxer.feed(data) { take(packet) } } catch { finish(error.localizedDescription) }
     }
 

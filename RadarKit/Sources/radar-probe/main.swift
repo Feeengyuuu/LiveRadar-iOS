@@ -6,6 +6,7 @@ import RadarKit
 // radar-probe play <platform> <id> [seconds] [jpeg path]
 // radar-probe chat <platform> <id> [seconds]
 // radar-probe engine <platform> <id> [seconds]
+// radar-probe address <platform> <id>: the addresses of its lines, to look at the bytes themselves
 // radar-probe crowd <seconds> <platform|id|language code>...
 let args = Array(CommandLine.arguments.dropFirst())
 func say(_ text: String) { print(text); fflush(stdout) }
@@ -92,15 +93,28 @@ case "play", "engine":
     let play = try await Platforms.service(platform).playback(args[2], prefer: nil, maxRank: QualityRank.source)
     say("\(platform.rawValue) \(args[2]) now=\(play.current?.name ?? "-") qualities=\(play.qualities.map { "\($0.name)/\($0.rank)" }.joined(separator: ",")) lines=\(play.sources.map { "\($0.kind):\($0.line)" })")
     if args[0] == "engine" {
-        let flv = play.sources.filter { $0.kind == .flv }, index = args.count > 4 ? Int(args[4]) ?? 0 : 0
+        let flv = play.sources.filter { $0.kind == .flv || $0.kind == .pieces }, index = args.count > 4 ? Int(args[4]) ?? 0 : 0
         guard flv.indices.contains(index) else { say("no flv"); exit(1) }
-        let source = flv[index]
+        var source = flv[index]
+        // Through a relay that makes the network worse, given as "http://127.0.0.1:8123/".
+        if let other = ProcessInfo.processInfo.environment["ADDRESS"].flatMap(URL.init) { source = StreamSource(kind: .pieces, url: other, line: source.line) }
+        if let relay = ProcessInfo.processInfo.environment["RELAY"], let far = source.url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics), let url = URL(string: relay + far) {
+            source = StreamSource(kind: source.kind, url: url, line: source.line)
+        }
         let began = Date()
         let engine = FLVEngine()
         engine.onState = { say("  state \($0) at \(String(format: "%.1f", Date().timeIntervalSince(began)))") }
         engine.muted = true
+        engine.onStats = { say(String(format: "  held %.2f behind %.2f rate %.2f spare %.2f fps %.0f ad %.0f", $0.buffer, $0.behind ?? -1, $0.rate, $0.spare, $0.fps, $0.ad ? 1.0 : 0.0)) }
         engine.open(source)
-        for _ in 0..<Int(seconds) { try await Task.sleep(for: .seconds(1)); say("  " + engine.diagnosis() + " | " + (await engine.shown())) }
+        for second in 0..<Int(seconds) {
+            try await Task.sleep(for: .seconds(1))
+            // LAG=14: stands still for 7 seconds then, and asks for live 8 seconds after that.
+            #if DEBUG
+            if let from = ProcessInfo.processInfo.environment["LAG"].flatMap(Int.init) { if second == from { engine.lag(7) }; if second == from + 15 { say("  to live"); engine.catchUp() } }
+            #endif
+            say("  " + engine.diagnosis() + " | " + (await engine.shown()))
+        }
         engine.close()
     } else {
         for source in play.sources.prefix(3) {
@@ -111,13 +125,16 @@ case "play", "engine":
                     say("  \(source.line): \(result.codec) \(result.size) \(result.audio) first \(String(format: "%.2fs", result.firstMedia)) media \(String(format: "%.1fs", result.span)) video \(result.videoPackets) decoded \(result.decoded) failed \(result.failed) audio \(result.audioPackets) \(result.received / 1024) KB")
                     if args.count > 4, let jpeg = result.jpeg { try jpeg.write(to: URL(fileURLWithPath: args[4])) }
                 } catch { say("  \(source.line): FAIL \(error.localizedDescription)") }
-            case .hls, .file:
+            case .hls, .file, .pieces:
                 let result = try? await URLSession.shared.data(from: source.url)
                 say("  \(source.line): HLS \((result?.1 as? HTTPURLResponse)?.statusCode ?? 0) \(result?.0.count ?? 0) bytes")
             case .embed: say("  \(source.url)")
             }
         }
     }
+case "address":
+    guard args.count > 2, let platform = Platform(rawValue: args[1]) else { say("?"); exit(2) }
+    for source in try await Platforms.service(platform).playback(args[2], prefer: nil, maxRank: 1).sources { say("\(platform.rawValue) \(args[2]) \(source.kind)\t\(source.url.absoluteString)\t\(source.headers["Referer"] ?? "")") }
 case "lists":
     // radar-probe lists <platform> <id>: the variants, and how many pictures each quality really gives in some seconds, with and without our playlist reader.
     guard args.count > 2, let platform = Platform(rawValue: args[1]) else { say("?"); exit(2) }
@@ -190,13 +207,18 @@ case "crowd":
                     let feeding = Task {
                         if let sound = source.kind == .flv ? nil : source.sound { for try await some in PlaylistSound.packets(sound, headers: source.headers) { await listener.hear(some) } } else {
                             let (queue, give) = AsyncStream<SoundPacket>.makeStream()
-                            await MainActor.run { engine.muted = true; engine.listen { give.yield($0) }; engine.open(source, buffer: 1.1) }
+                            await MainActor.run { engine.muted = true; engine.onStats = { if Int(-began.timeIntervalSinceNow) % 6 == 0 { say(String(format: "  \(room[1]) held %.1f behind %.1f rate %.2f", $0.buffer, $0.behind ?? -1, $0.rate)) } }; engine.listen { give.yield($0) }; engine.open(source, buffer: 1.1) }
                             for await one in queue { await listener.hear([one]) }
                         }
                     }
                     let ending = Task { try await Task.sleep(for: .seconds(seconds)); feeding.cancel(); engine.close(); await listener.stop() }
-                    var lines = CaptionLines(), words = 0, last = 0.0
-                    do { for try await heard in results { lines.take(heard); if heard.final { words += heard.words.count }; last = -began.timeIntervalSinceNow } } catch { say("  \(room[1]) ended: \(error)") }
+                    var lines = CaptionLines(), words = 0, last = 0.0, trail = Trail()
+                    do { for try await heard in results {
+                        lines.take(heard)
+                        // As the app does: the picture waits a little for the words.
+                        if !heard.final, let end = heard.words.last?.end, let late = trail.heard(end, at: engine.position) { engine.captions(late: late); say(String(format: "  \(room[1]) words come %.1f s late", late)) }
+                        if heard.final { words += heard.words.count }; last = -began.timeIntervalSinceNow
+                    } } catch { say("  \(room[1]) ended: \(error)") }
                     _ = try? await ending.value
                     say("  \(room[1]) words \(words), last heard at \(Int(last)) s: \(lines.lines.suffix(2).map(\.text).joined(separator: " / "))")
                 } catch { say("  \(room[1]) failed: \(error)") }

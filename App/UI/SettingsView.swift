@@ -17,12 +17,12 @@ struct SettingsView: View {
                     LabeledContent { Text(AccountStore.shared.accounts.isEmpty ? "未登录" : "已登录 \(AccountStore.shared.accounts.count) 个") } label: { tile("平台账号", .account, .blue) }
                 }
             } footer: { Text("登录后可以发弹幕、导入关注，看需要登录的直播。") }
-            Section("画质和播放") {
+            Section {
                 Picker(selection: $preferences.options.wifiQuality) { ForEach(QualityLimit.allCases) { Text($0.name).tag($0) } } label: { tile("Wi-Fi 画质上限", .wifi, .blue) }
                 Picker(selection: $preferences.options.cellularQuality) { ForEach(QualityLimit.allCases) { Text($0.name).tag($0) } } label: { tile("蜂窝网络画质上限", .cellular, .green) }
                 Picker(selection: $preferences.options.latency) { ForEach(Latency.allCases) { Text($0.rawValue).tag($0) } } label: { tile("延迟", .buffer, .orange) }
                 Picker(selection: $preferences.options.scale) { ForEach(VideoScale.allCases) { Text($0.rawValue).tag($0) } } label: { tile("画面比例", .scale, .gray) }
-            }
+            } header: { Text("画质和播放") } footer: { Text("每一档都会自动追直播：网络稳时悄悄加速，落后很多才跳一次；卡顿后先多留一点缓冲，稳定了再收回来。改动从下次进直播间起生效。") }
             Section {
                 Toggle(isOn: $preferences.options.miniPlayer) { tile("退出直播间后小窗播放", .mini, .indigo) }
                 Toggle(isOn: $preferences.options.autoPiP) { tile("回到桌面时自动画中画", .pip, .indigo) }
@@ -87,12 +87,13 @@ struct DanmakuSettingsView: View {
         Form {
             Section {
                 Toggle("显示弹幕", isOn: $preferences.options.danmaku.on)
+                Toggle("弹幕跟随画面", isOn: $preferences.options.danmaku.follows)
                 slider("不透明度", $preferences.options.danmaku.opacity, 0.2...1, "\(Int((preferences.options.danmaku.opacity * 100).rounded()))%")
                 slider("弹幕速度", $preferences.options.danmaku.speed, 0.4...2.4, pace)
                 slider("字号", $preferences.options.danmaku.size, 12...48, "\(Int(preferences.options.danmaku.size))")
                 slider("显示区域", $preferences.options.danmaku.area, 0.15...1, "\(Int((preferences.options.danmaku.area * 100).rounded()))%")
                 Picker("密度", selection: $preferences.options.danmaku.density) { ForEach(DanmakuDensity.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-            } footer: { Text("弹幕速度 1.0× 和哔哩哔哩直播一样快，默认 1.2×。拖动时，画面里的弹幕会跟着变。") }
+            } footer: { Text("弹幕速度 1.0× 和哔哩哔哩直播一样快，默认 1.2×。拖动时，画面里的弹幕会跟着变。「弹幕跟随画面」会在画面落后时让弹幕等一等，免得提前剧透；只在读得到延迟的线路上起作用，例如 Twitch 和 Kick。") }
             Section {
                 Picker("字体", selection: $preferences.options.danmaku.font) {
                     ForEach(FontShelf.shared.available) { Text($0.name).tag($0) }

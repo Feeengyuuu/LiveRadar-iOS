@@ -29,7 +29,8 @@ struct PlayerPanel<Content: View>: View {
                         Text(title).font(theme.heading).accessibilityAddTraits(.isHeader)
                         HStack { Spacer(); Button { open = false } label: { Text("完成").font(theme.body.weight(.semibold)).foregroundStyle(theme.text).frame(minWidth: 60, minHeight: 44).contentShape(.rect) }.buttonStyle(PressStyle()) }
                     }
-                    .padding(.horizontal, 12).padding(.top, side ? 6 + inside.top : 12)
+                    // The system keeps the outermost edge of the screen for itself, and a button there would not answer.
+                    .padding(.horizontal, 12).padding(.top, side ? max(16, 6 + inside.top) : 12)
                     .overlay(alignment: .top) { if !side { Capsule().fill(.secondary.opacity(0.45)).frame(width: 38, height: 5).padding(.top, 7) } }
                     content.contentMargins(.top, 6, for: .scrollContent).contentMargins(.bottom, 20 + inside.bottom, for: .scrollContent)
                 }

@@ -106,6 +106,8 @@ import WebKit
     /// How often it has looked whether the room is back.
     @ObservationIgnored private var looks = 0
     @ObservationIgnored private var steadyTask: Task<Void, Never>?
+    /// When it last asked for another address because of an advertisement.
+    @ObservationIgnored private var dodged: Date?
     @ObservationIgnored private var chosen: String?
     @ObservationIgnored private var notes: [any NSObjectProtocol] = []
     @ObservationIgnored private var closed = false
@@ -127,6 +129,12 @@ import WebKit
         pip.onActive = { [weak self] in self?.pipChanged($0) }
         pip.onHold = { [weak self] in self?.lend($0) }
         pip.onPossible = { [weak self] in self?.canPiP = $0 }
+        captions.onLate = { [weak self] late in
+            #if DEBUG
+            if let late { self?.log("captions late \(String(format: "%.1f", late))") }
+            #endif
+            self?.flv?.captions(late: late)
+        }
         pip.isPaused = { [weak self] in self?.phase == .paused }
         pip.onPlay = { [weak self] in $0 ? self?.resume() : self?.pause() }
     }
@@ -189,6 +197,7 @@ import WebKit
         chatTask?.cancel()
         steadyTask?.cancel()
         flush?.cancel()
+        releasing?.cancel()
         captions.stop()
         flv?.finish()
         flv = nil
@@ -307,6 +316,9 @@ import WebKit
         reload()
         pip.refresh()
     }
+
+    /// Skips what is still spare, at the viewer's wish.
+    func catchUp() { if phase == .playing { flv?.catchUp() } }
 
     func choose(_ quality: Quality) {
         chosen = quality.id
@@ -437,12 +449,14 @@ import WebKit
 
     #if DEBUG
     @ObservationIgnored private var cut: (any Error)?
-    /// `-rehearse "outage|8|25"` takes the network away from the 8th to the 25th second, `offair` the streamer, and `fault` only the platform's answers.
+    /// `-rehearse "outage|8|25"` takes the network away from the 8th to the 25th second, `offair` the streamer, and `fault` only the platform's answers. `late` holds the picture up for that long, and `ad` pretends that an advertisement begins.
     private func rehearse() {
         guard let part = UserDefaults.standard.string(forKey: "rehearse")?.split(separator: "|").map(String.init), part.count == 3, let from = Double(part[1]), let to = Double(part[2]) else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(from))
             guard let self, !closed else { return }
+            if part[0] == "ad" { var next = stats; next.ad = true; measured(next); return }
+            if part[0] == "late" { flv?.lag(to - from); return }
             cut = part[0] == "offair" ? LiveError.offline : URLError(.notConnectedToInternet)
             if part[0] == "outage" { Preferences.shared.pretend(online: false) }
             flv?.close()
@@ -460,7 +474,7 @@ import WebKit
         line = index
         let source = sources[index]
         switch source.kind {
-        case .flv:
+        case .flv, .pieces:
             hls?.stop()
             let engine = flv ?? FLVEngine()
             if flv == nil {
@@ -470,7 +484,7 @@ import WebKit
                 flv = engine
             }
             show(.layer(engine.layer))
-            engine.open(source, buffer: latency.seconds)
+            engine.open(source, buffer: latency.seconds, chase: latency.chase(cellular: Preferences.shared.onCellular))
         case .hls, .file:
             flv?.close()
             let engine = hls ?? HLSEngine()
@@ -503,7 +517,7 @@ import WebKit
         guard !closed, watched, phase != .paused, phase != .offline, sources.indices.contains(line) else { return }
         let source = sources[line], language = options.languages[streamer.id] ?? guessedLanguage
         switch source.kind {
-        case .flv:
+        case .flv, .pieces:
             guard let flv else { return }
             captions.follow(.init(id: "flv", packets: { _ in
                 AsyncThrowingStream(bufferingPolicy: .bufferingNewest(400)) { out in
@@ -566,7 +580,10 @@ import WebKit
     }
 
     private func measured(_ next: EngineStats) {
+        let ad = next.ad && !stats.ad
         stats = next
+        // A new address usually leads straight back to the stream. If not, the advertisement is simply shown.
+        if ad, phase == .playing, dodged.map({ -$0.timeIntervalSinceNow > 120 }) ?? true { dodged = .now; log("ad"); load() }
         pip.words?.shape(CGSize(width: next.width, height: next.height))
         Task { log("\(next.codec) \(await flv?.shown() ?? "") \(next.width)x\(next.height) fps \(Int(next.fps)) buffer \(String(format: "%.1f", next.buffer))\(next.behind.map { String(format: " behind %.1f", $0) } ?? "") chat \(messages.count)") }
     }
@@ -612,6 +629,7 @@ import WebKit
 
     /// Takes away what a viewer has said, once they are blocked.
     func forget(_ user: String) {
+        ahead.remove { $0.user == user }
         fresh.removeAll { $0.user == user }
         messages.removeAll { $0.user == user }
         held.removeAll { $0.user == user }
@@ -619,7 +637,27 @@ import WebKit
         tray.removeAll { $0.user == user }
     }
 
-    private func fly(_ message: ChatMessage) { if lent { pip.words?.push(message) } else { onDanmaku?(message) } }
+    /// Comments wait as long as the picture trails behind those who write them. One's own are seen at once.
+    private func fly(_ message: ChatMessage) {
+        let hold = Preferences.shared.options.danmaku.follows ? CommentQueue.hold(behind: stats.behind) : 0
+        let own = AccountStore.shared.accounts[key.platform]?.name
+        guard hold > 0 || !ahead.isEmpty, own?.lowercased() != message.user.lowercased() else { return send(message) }
+        ahead.add(message, at: message.at.timeIntervalSinceReferenceDate)
+        guard releasing == nil else { return }
+        releasing = Task { [weak self] in
+            while let self, !Task.isCancelled, !ahead.isEmpty {
+                // Asked for anew each time, because the picture is catching up.
+                let hold = Preferences.shared.options.danmaku.follows ? CommentQueue.hold(behind: stats.behind) : 0
+                for message in ahead.due(Date.now.timeIntervalSinceReferenceDate, hold: hold) where !Blocklist.shared.blocks(message, on: key.platform) { send(message) }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            self?.releasing = nil
+        }
+    }
+    @ObservationIgnored private var ahead = CommentQueue()
+    @ObservationIgnored private var releasing: Task<Void, Never>?
+
+    private func send(_ message: ChatMessage) { if lent { pip.words?.push(message) } else { onDanmaku?(message) } }
 
     /// Sends the comment off in the viewer's language. When that takes too long it flies as it was written, and only the chat gets the translation.
     private func interpreted(_ message: ChatMessage) -> Bool {
@@ -665,6 +703,7 @@ import WebKit
         case .waiting(let seconds, let reason): if seconds > 2 { chatNote = "\(reason)，\(seconds) 秒后重连" }
         case .unavailable(let why): chatNote = why
         case .remove(let id):
+            ahead.remove { $0.id == id }
             fresh.removeAll { $0.id == id }
             messages.removeAll { $0.id == id }
             held.removeAll { $0.id == id }

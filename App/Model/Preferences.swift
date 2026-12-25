@@ -19,8 +19,18 @@ enum Latency: String, Codable, CaseIterable, Identifiable {
     case low = "低延迟", normal = "标准", steady = "更稳"
     var id: Self { self }
     var seconds: Double { switch self { case .low: 0.6; case .normal: 1.1; case .steady: 3.5 } }
-    /// How far from live a playlist is played, in seconds. Nil leaves it to the system.
+    /// How far from live the system player plays, in seconds. Nil leaves it to the system.
     var distance: Double? { switch self { case .low: 3; case .normal: 4.5; case .steady: nil } }
+
+    /// How our own player then stays close to live.
+    func chase(cellular: Bool) -> Chase {
+        let cushion = cellular ? 0.7 : 0
+        return switch self {
+        case .low: Chase(floor: 0.3, top: 1.08, captions: 1, cushion: cushion)
+        case .normal: Chase(floor: 0.5, top: 1.05, captions: 2.5, cushion: cushion)
+        case .steady: Chase(floor: 2.5, top: 1.03, captions: 2.5, cushion: cushion)
+        }
+    }
 }
 
 enum Appearance: String, Codable, CaseIterable, Identifiable {
@@ -45,6 +55,8 @@ struct DanmakuOptions: Codable, Equatable {
     var white = false
     var highlights = true
     var gifts = false
+    /// Comments wait for a picture that trails behind.
+    var follows = true
     var words: [String] = []
     var patterns: [String] = []
     /// Viewers who are not shown, as "platform|name".

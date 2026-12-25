@@ -43,6 +43,10 @@ import Testing
         #expect(Twitch.listed(try JSON(text: #"{"viewersCount":3}"#)) == nil)
         let kick = Kick.listed(try JSON(text: #"{"channel":{"slug":"s","username":"S"},"viewer_count":4,"start_time":"2026-12-23T13:01:11Z"}"#), area)
         #expect(kick.key.id == "s" && kick.heat == 4 && kick.startedAt != nil)
+        // A live channel comes without a picture, so its address is made from the number.
+        let room = Kick.status("s", try JSON(text: #"{"id":7,"livestream":{"is_live":true,"thumbnail":null},"offline_banner_image":{"src":"https://a.example/off.jpg"}}"#))
+        #expect(room.cover?.absoluteString.hasPrefix("https://web.kick.com/api/v1/channels/7/thumbnail.jpeg?height=720#") == true)
+        #expect(Kick.status("s", try JSON(text: #"{"id":7,"livestream":null,"offline_banner_image":{"src":"https://a.example/off.jpg"}}"#)).cover?.lastPathComponent == "off.jpg")
         #expect(Area(id: "0", name: "x") == nil && Area(id: "1", name: "") == nil)
     }
 }

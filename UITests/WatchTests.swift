@@ -517,6 +517,24 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(now.frame.minY, place, accuracy: 3)
     }
 
+    /// Needs a room that is not live. The notice over its picture must not keep touches from the picture.
+    func testNoticeLetsTouchesThrough() {
+        launch("-open", room, "-typing", "YES")
+        let notice = app.staticTexts["主播没有开播"].firstMatch, field = app.textFields["发弹幕"].firstMatch, keys = app.keyboards.firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 20), "this test needs a room that is not live")
+        for (name, touch) in [("words", { notice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }),
+                              ("ground", { self.app.buttons["画面"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap() }),
+                              ("button", { self.button("重试").tap() })] {
+            field.tap()
+            XCTAssertTrue(keys.waitForExistence(timeout: 5))
+            sleep(1)
+            touch()
+            XCTAssertTrue(keys.waitForNonExistence(timeout: 4), "a touch on the notice's \(name) puts the keyboard away")
+        }
+        XCTAssertTrue(notice.waitForExistence(timeout: 20))
+        keep("notice")
+    }
+
     /// The keyboard may move the text field, never the picture.
     func testTypingLeavesPicture() {
         launch("-open", room, "-typing", "YES")
@@ -1469,6 +1487,25 @@ final class WatchTests: XCTestCase {
     }
 
     /// Plays, breaks off, says why and plays again without a touch.
+    /// The delay is shown, and once the picture is far behind a touch takes it to live.
+    func testCatchesUp() {
+        launch("-open", room, "-hold", "YES", "-rehearse", "late|16|23")
+        let delay = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '延迟' OR label BEGINSWITH '缓冲'")).firstMatch
+        XCTAssertTrue(delay.waitForExistence(timeout: 15))
+        keep("delay")
+        let live = app.buttons.matching(NSPredicate(format: "label ENDSWITH '追到最新直播'")).firstMatch
+        XCTAssertFalse(live.exists)
+        XCTAssertTrue(live.waitForExistence(timeout: 30))
+        keep("behind")
+        live.tap()
+        XCTAssertTrue(live.waitForNonExistence(timeout: 4))
+        sleep(4)
+        keep("live again")
+        let seconds = Double(delay.label.filter { $0.isNumber || $0 == "." }) ?? 99
+        XCTAssertLessThan(seconds, 2.5, "the picture goes on from live")
+        XCTAssertTrue(button("暂停").exists)
+    }
+
     private func comesBack(_ rehearsal: String, says words: String, within seconds: Double, back: Double) {
         launch("-open", room, "-hold", "YES", "-rehearse", rehearsal)
         XCTAssertTrue(button("暂停").waitForExistence(timeout: 12), "it plays at first")

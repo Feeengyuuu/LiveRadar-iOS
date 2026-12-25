@@ -15,7 +15,6 @@ final class HLSEngine {
     private var list: LiveList?
     private var distance: Double?
     private var recorded = false
-    private var began = false, held = 0, late = 0, best = Double.infinity
 
     init() {
         layer.player = player
@@ -34,14 +33,11 @@ final class HLSEngine {
         let options: [String: Any]? = source.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
         let near = source.early ? distance : nil
         self.distance = near
-        began = false
-        held = 0
-        late = 0
-        best = .infinity
         list = near == nil ? nil : LiveList(headers: source.headers)
         let item = AVPlayerItem(asset: list?.asset(source.url, options: options) ?? AVURLAsset(url: source.url, options: options))
         if let near { item.configuredTimeOffsetFromLive = CMTime(seconds: near, preferredTimescale: 600) }
-        item.automaticallyPreservesTimeOffsetFromLive = near == nil
+        // After a hold-up it goes back to where it was by itself. Asked to play faster, it stops altogether.
+        item.automaticallyPreservesTimeOffsetFromLive = true
         item.audioTimePitchAlgorithm = .timeDomain
         watches.append(item.observe(\.status) { [weak self] item, _ in
             let failed = item.status == .failed ? item.error?.localizedDescription ?? "播放失败" : nil
@@ -92,15 +88,10 @@ final class HLSEngine {
         switch player.timeControlStatus {
         case .playing:
             waitingSince = nil
-            began = true
             onPaused?(false)
             onState?(.playing)
         case .waitingToPlayAtSpecifiedRate:
-            if waitingSince == nil {
-                waitingSince = .now
-                // It ran dry: keep a little more in hand from now on.
-                if began { held += 1 }
-            }
+            if waitingSince == nil { waitingSince = .now }
             onState?(item.status == .readyToPlay ? .stalled : .loading)
         case .paused: if item.status == .readyToPlay { onPaused?(true) }
         default: break
@@ -117,30 +108,10 @@ final class HLSEngine {
         if let range = item.loadedTimeRanges.last?.timeRangeValue { stats.buffer = max(0, range.end.seconds - item.currentTime().seconds) }
         if let shown = item.currentDate() { stats.behind = max(0, -shown.timeIntervalSinceNow) }
         #if DEBUG
-        if let end = item.seekableTimeRanges.last?.timeRangeValue.end { stats.codec = String(format: "left %.1f rate %.2f held %d", end.seconds - item.currentTime().seconds, player.rate, held) }
+        if let end = item.seekableTimeRanges.last?.timeRangeValue.end { stats.codec = String(format: "left %.1f rate %.2f", end.seconds - item.currentTime().seconds, player.rate) }
         #endif
         stats.fps = Double(item.tracks.first { $0.assetTrack?.mediaType == .video }?.currentVideoFrameRate ?? 0)
         onStats?(stats)
-        #if DEBUG
-        if held > 0, let event = item.errorLog()?.events.last { print("hls held \(held) error \(event.errorStatusCode) \(event.errorComment ?? "")") }
-        #endif
-        follow(item, stats.behind)
-    }
-
-    /// The system player does not make up for lost time by itself. It is sped up a little, out of earshot, or moved when it is far off.
-    private func follow(_ item: AVPlayerItem, _ behind: Double?) {
-        guard distance != nil, player.timeControlStatus == .playing, let behind else { return }
-        best = min(best, behind)
-        // Every hold-up leaves a little more in hand.
-        let wanted = min(best + Double(held) * 1.5, best + 6)
-        late = behind > wanted + 1.2 ? late + 1 : 0
-        if late > 3, behind > wanted + 6 {
-            late = 0
-            player.seek(to: item.currentTime() + CMTime(seconds: behind - wanted, preferredTimescale: 600))
-        } else {
-            let rate: Float = late > 3 ? 1.06 : behind < wanted + 0.3 ? 1 : player.rate
-            if player.rate != rate { player.rate = rate }
-        }
     }
 
     /// The system stops a video player in the background unless its layer lets go of it.

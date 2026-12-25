@@ -26,10 +26,15 @@ public struct Kick: LivePlatform {
         return RoomStatus(key: RoomKey(.kick, id), state: live ? .live : .offline, name: channel["user"]["username"].string,
                           title: live ? stream["session_title"].string : "", category: stream["categories"][0]["name"].string,
                           avatar: channel["user"]["profile_pic"].url,
-                          cover: live ? stream["thumbnail"]["url"].url ?? stream["thumbnail"]["src"].url : channel["offline_banner_image"]["src"].url,
+                          cover: live ? picture(channel["id"]) ?? stream["thumbnail"]["url"].url ?? stream["thumbnail"]["src"].url : channel["offline_banner_image"]["src"].url,
                           heat: live ? stream["viewer_count"].int ?? stream["viewers"].int : nil,
                           startedAt: live ? bilibiliStyleUTC(stream["start_time"].string) ?? isoDate(stream["created_at"].string) : nil,
                           language: stream["language"].string, area: Area(id: kind["id"].string, name: kind["name"].string))
+    }
+
+    /// What is on right now. The channel itself no longer names it. The address never changes and takes nothing extra, so the minute stands behind a #, which stays here.
+    static func picture(_ channel: JSON, at now: Date = Date()) -> URL? {
+        channel.int.flatMap { URL(string: "https://web.kick.com/api/v1/channels/\($0)/thumbnail.jpeg?height=720#\(Int(now.timeIntervalSince1970 / 60))") }
     }
 
     public func browse(_ area: Area, languages: [String]) async throws -> [RoomStatus] {
@@ -47,7 +52,7 @@ public struct Kick: LivePlatform {
     static func listed(_ stream: JSON, _ area: Area) -> RoomStatus {
         let owner = stream["channel"]
         return RoomStatus(key: RoomKey(.kick, owner["slug"].string), state: .live, name: owner["username"].string, title: stream["title"].string, category: area.name,
-                          avatar: owner["profile_pic"].url, cover: stream["thumbnail"]["src"].url, heat: stream["viewer_count"].int,
+                          avatar: owner["profile_pic"].url, cover: picture(owner["id"]) ?? stream["thumbnail"]["src"].url, heat: stream["viewer_count"].int,
                           startedAt: isoDate(stream["start_time"].string), language: stream["language"].string, area: area)
     }
 

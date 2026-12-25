@@ -301,14 +301,17 @@ struct WatchView: View {
 
     private func ending(_ text: String, _ icon: Icon) -> some View {
         VStack(spacing: 12) {
-            icon.image.font(.title)
-            Text(text).font(theme.body).multilineTextAlignment(.center)
-            if session.expects { Text(session.phase == .offline ? "开播后会自动播放" : "会继续自动重试").font(theme.small).opacity(0.75) }
-            Button("重试") { session.reload() }.buttonStyle(.bordered).tint(theme.onStage)
+            Group {
+                icon.image.font(.title)
+                Text(text).font(theme.body).multilineTextAlignment(.center)
+                if session.expects { Text(session.phase == .offline ? "开播后会自动播放" : "会继续自动重试").font(theme.small).opacity(0.75) }
+            }
+            .allowsHitTesting(false)
+            Button("重试") { stopWriting(); session.reload() }.buttonStyle(.bordered).tint(theme.onStage)
         }
         .foregroundStyle(theme.onStage).padding(.horizontal, 24).padding(.vertical, 16)
-        // The comments go on flying behind it.
-        .background(theme.scrim, in: .rect(cornerRadius: 18)).padding(8)
+        // The comments go on flying behind it. Only the button is there to be touched: everywhere else the touch is for the picture.
+        .background { RoundedRectangle(cornerRadius: 18).fill(theme.scrim).allowsHitTesting(false) }.padding(8)
     }
 
     // MARK: controls
@@ -337,20 +340,32 @@ struct WatchView: View {
         .animation(.easeOut(duration: 0.2), value: session.phase)
     }
 
+    @ViewBuilder private var heat: some View {
+        if let heat = session.heat { Label(heat.brief, systemImage: Icon.heat.rawValue).labelStyle(TightLabel()).font(theme.number).contentTransition(.numericText()).fixedSize() }
+    }
+
     private func topRow(full: Bool, desk: Bool) -> some View {
         HStack(spacing: 8) {
             round(.back, "返回", close)
+            Face(url: session.avatar, name: session.name, size: 34).overlay { Circle().stroke(theme.color(session.key.platform), lineWidth: 2) }.shadow(color: .black.opacity(0.4), radius: 3)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
+                // The name comes first. Where both have no room, the number of viewers gives way; upright it stands below the picture.
+                ViewThatFits(in: .horizontal) {
+                    if full { HStack(spacing: 8) { Text(session.name.spaced).font(theme.heading).lineLimit(1); heat } }
                     Text(session.name.spaced).font(theme.heading).lineLimit(1)
-                    if let heat = session.heat { Label(heat.brief, systemImage: Icon.heat.rawValue).labelStyle(TightLabel()).font(theme.number).contentTransition(.numericText()).fixedSize() }
                 }
-                if full {
-                    HStack(spacing: 5) { PlatformLogo(session.key.platform, size: 15); Text((session.room?.title ?? "").spaced).font(theme.small).opacity(0.9).lineLimit(1) }
-                        .transition(.opacity)
+                // None of it may push the row over the edge, so it says less where there is less room.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        if !over { DelayMark(session: session) }
+                        if full { HStack(spacing: 5) { PlatformLogo(session.key.platform, size: 15); Text((session.room?.title ?? "").spaced).font(theme.small).opacity(0.9).lineLimit(1).frame(minWidth: 0, idealWidth: 24, maxWidth: .infinity, alignment: .leading) }.transition(.opacity) }
+                    }
+                    if !over { ForEach(DelayMark.Words.allCases, id: \.self) { DelayMark(session: session, words: $0) } }
                 }
             }
             .shadow(color: .black.opacity(0.6), radius: 3)
+            // Otherwise the empty space beside it takes half, and the name is cut short.
+            .layoutPriority(1)
             Spacer(minLength: 0)
             if !over { round(.mini, "缩成小窗") { if !roomy { turn(false) }; Stage.shared.shrink() } }
             if session.key.platform.joins { round(.together, "同屏观看") { Stage.shared.pick() } }
@@ -480,6 +495,7 @@ struct WatchView: View {
                         .background(color, in: .rect(cornerRadius: 6)).fixedSize()
                     Text([session.name, session.room?.category, session.room?.startedAt?.uptime].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ").spaced)
                         .font(theme.small).foregroundStyle(theme.quiet).lineLimit(1)
+                    heat.font(theme.small).foregroundStyle(theme.quiet)
                 }
             }
             Spacer(minLength: 0)
@@ -607,6 +623,37 @@ private struct Pinch: UIGestureRecognizerRepresentable {
         case .ended: ended(recognizer.scale)
         case .cancelled, .failed: ended(1)
         default: break
+        }
+    }
+}
+
+/// How far the picture is behind live, where the platform says when it was taken, and otherwise what is waiting to be shown.
+/// With several seconds to spare a touch takes the viewer to live.
+private struct DelayMark: View {
+    enum Words: CaseIterable { case all, number, least }
+    @Environment(\.theme) private var theme
+    let session: WatchSession
+    var words = Words.all
+
+    var body: some View {
+        let stats = session.stats
+        if session.phase == .playing, stats.width > 0, stats.buffer > 0 {
+            let seconds = stats.behind ?? stats.buffer, name = stats.behind == nil ? "缓冲" : "延迟"
+            let far = stats.spare > 3
+            let mark = HStack(spacing: 4) {
+                if words != .least || !far { Text("\(words == .all ? name + " " : "")\(seconds, format: .number.precision(.fractionLength(1))) 秒").contentTransition(.numericText()) }
+                if far { Icon.live.image.imageScale(.small); Text("追直播") } else if stats.rate > 1.001 { Icon.catching.image.imageScale(.small).transition(.opacity) }
+            }
+            .font(theme.number).lineLimit(1).fixedSize()
+            Group {
+                if far {
+                    Button { session.catchUp() } label: { mark.foregroundStyle(.orange).padding(.vertical, 4).contentShape(.rect) }
+                        .buttonStyle(PressStyle()).accessibilityLabel("\(name) \(Int(seconds.rounded())) 秒，追到最新直播")
+                } else {
+                    mark.opacity(0.9).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(seconds.formatted(.number.precision(.fractionLength(1)))) 秒").accessibilityValue(stats.rate > 1.001 ? "正在追直播" : "")
+                }
+            }
+            .animation(.easeOut(duration: 0.25), value: far)
         }
     }
 }

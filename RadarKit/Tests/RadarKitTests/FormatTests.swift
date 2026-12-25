@@ -173,7 +173,7 @@ private let head: [UInt8] = [0x46, 0x4C, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]
         low/720.m3u8
         """
         let best = try HLSMaster.playback(text, master: "https://a.example/x/master.m3u8", prefer: nil, maxRank: QualityRank.source)
-        #expect(best.current?.name == "原画 1080p60" && best.qualities.count == 3 && best.sources.count == 3 && best.sources.map(\.early) == [true, false, false])
+        #expect(best.current?.name == "原画 1080p60" && best.qualities.count == 3 && best.sources.map(\.kind) == [.pieces, .hls, .hls, .hls] && best.sources.map(\.early) == [false, true, false, false])
         let less = try HLSMaster.playback(text, master: "https://a.example/x/master.m3u8", prefer: nil, maxRank: QualityRank.hd)
         #expect(less.current?.name == "720p60" && less.sources[0].url.absoluteString == "https://a.example/x/low/720.m3u8")
     }

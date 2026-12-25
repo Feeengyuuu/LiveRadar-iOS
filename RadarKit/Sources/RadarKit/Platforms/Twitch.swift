@@ -71,9 +71,31 @@ public struct Twitch: LivePlatform {
                           area: Area(id: stream["game"]["id"].string, name: stream["game"]["displayName"].string))
     }
 
+    /// The players that Twitch itself has. The one of its site opens with half a minute of advertisements, the others usually do not.
+    private static let players = ["embed", "popout", "frontpage"]
+
     public func playback(_ id: String, prefer: String?, maxRank: Int) async throws -> Playback {
         let login = try Self.login(id)
-        let data = try await Accounts.orVisitor(.twitch) { try await ask("{streamPlaybackAccessToken(channelName:\"\(login)\",params:{platform:\"web\",playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}", signedIn: true) }
+        var first: Playback?
+        for player in Self.players {
+            do {
+                let found = try await playback(login, as: player, prefer: prefer, maxRank: maxRank)
+                if await !Self.advertises(found) { return found }
+                first = first ?? found
+            } catch { if let first, !(error is CancellationError) { return first }; throw error }
+        }
+        // There is no way round it this time, so it is shown.
+        guard let first else { throw LiveError.offline }
+        return first
+    }
+
+    private static func advertises(_ playback: Playback) async -> Bool {
+        guard let source = playback.sources.first, source.kind == .pieces, let text = try? await HTTP.text(source.url.absoluteString) else { return false }
+        return PlaylistSound.pieces(text, at: source.url).last?.ad == true
+    }
+
+    private func playback(_ login: String, as player: String, prefer: String?, maxRank: Int) async throws -> Playback {
+        let data = try await Accounts.orVisitor(.twitch) { try await ask("{streamPlaybackAccessToken(channelName:\"\(login)\",params:{platform:\"web\",playerBackend:\"mediaplayer\",playerType:\"\(player)\"}){value signature}}", signedIn: true) }
         let token = data["streamPlaybackAccessToken"]
         guard !token["value"].string.isEmpty else { throw LiveError.notFound }
         let address = "https://usher.ttvnw.net/api/channel/hls/\(login).m3u8?" + HTTP.form([
@@ -261,8 +283,10 @@ enum HLSMaster {
         let playable = qualities.filter { $0.rank > 0 }
         let wanted = prefer.flatMap { id in qualities.first { $0.id == id } } ?? QualityRank.pick(playable, prefer: nil, maxRank: maxRank) ?? auto
         let sound = qualities.filter { $0.id != "auto" }.min { $0.rank < $1.rank }.flatMap { urls[$0.id] }
-        var sources = [StreamSource(kind: .hls, url: urls[wanted.id] ?? root, line: "低延迟线路", early: true, sound: sound)]
-        // The same picture without the shortcut, for when it does not hold.
+        // Followed piece by piece, as close to live as the line allows. Only a single quality can be.
+        var sources = wanted.id == "auto" ? [] : [StreamSource(kind: .pieces, url: urls[wanted.id] ?? root, line: "低延迟线路")]
+        // The same picture with the system's player, about six seconds behind, and without any shortcut, for when these do not hold.
+        sources.append(StreamSource(kind: .hls, url: urls[wanted.id] ?? root, line: "系统播放器", early: true, sound: sound))
         sources.append(StreamSource(kind: .hls, url: urls[wanted.id] ?? root, line: "标准线路", sound: sound))
         if wanted.id != "auto" { sources.append(StreamSource(kind: .hls, url: root, line: "自动画质", sound: sound)) }
         return Playback(qualities: qualities, current: wanted, sources: sources)
