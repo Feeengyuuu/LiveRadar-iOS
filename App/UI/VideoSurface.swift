@@ -15,6 +15,9 @@ struct VideoSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> VideoStageView {
         let view = VideoStageView()
+        // Of several rooms one is left, or another one joins: that is a new page, and the comments go on in it.
+        view.canvas.before = session.canvas
+        session.canvas = view.canvas
         session.onDanmaku = { [weak view] in view?.canvas.push($0) }
         session.holdDanmaku = { [weak view] in view?.canvas.hold(at: $0) }
         session.letDanmakuGo = { [weak view] in view?.canvas.letGo() }

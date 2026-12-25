@@ -13,6 +13,7 @@ final class HLSEngine {
     private var ticker: Task<Void, Never>?
     private var waitingSince: Date?
     private var list: LiveList?
+    private var reel: ReelList?
     private var distance: Double?
     private var recorded = false
 
@@ -34,7 +35,8 @@ final class HLSEngine {
         let near = source.early ? distance : nil
         self.distance = near
         list = near == nil ? nil : LiveList(headers: source.headers)
-        let item = AVPlayerItem(asset: list?.asset(source.url, options: options) ?? AVURLAsset(url: source.url, options: options))
+        reel = source.reel.map { ReelList($0, headers: source.headers) }
+        let item = AVPlayerItem(asset: reel?.asset() ?? list?.asset(source.url, options: options) ?? AVURLAsset(url: source.url, options: options))
         if let near { item.configuredTimeOffsetFromLive = CMTime(seconds: near, preferredTimescale: 600) }
         // After a hold-up it goes back to where it was by itself. Asked to play faster, it stops altogether.
         item.automaticallyPreservesTimeOffsetFromLive = true
@@ -100,7 +102,9 @@ final class HLSEngine {
 
     private func report() {
         guard let item = player.currentItem else { return }
-        if let waitingSince, -waitingSince.timeIntervalSinceNow > 15 { return end("超过 15 秒没有收到画面") }
+        // A long recording first loads a table of all its pictures.
+        let patience = recorded ? 45 : 15
+        if let waitingSince, -waitingSince.timeIntervalSinceNow > Double(patience) { return end("超过 \(patience) 秒没有收到画面") }
         var stats = EngineStats()
         stats.width = Int(item.presentationSize.width)
         stats.height = Int(item.presentationSize.height)

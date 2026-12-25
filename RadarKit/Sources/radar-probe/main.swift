@@ -73,6 +73,8 @@ case "status":
         let parts = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
         if parts.count > 1, let platform = Platform(rawValue: parts[0]) { groups[platform, default: []].append(parts[1]) }
     }
+    // `reruns` behind it asks instead which rooms on Bilibili have a recording to show.
+    if args.count > 2, args[2] == "reruns" { for (id, shows) in await Bilibili.shared.reruns(groups[.bilibili] ?? []) where !shows { say("nothing to show: \(id)") }; exit(0) }
     await withTaskGroup(of: (Platform, [String: Result<RoomStatus, any Error>], Double).self) { group in
         for (platform, ids) in groups {
             group.addTask { let began = Date(); return (platform, await Platforms.service(platform).statuses(ids), Date().timeIntervalSince(began)) }

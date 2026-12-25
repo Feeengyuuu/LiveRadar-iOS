@@ -637,7 +637,7 @@ private struct DelayMark: View {
 
     var body: some View {
         let stats = session.stats
-        if session.phase == .playing, stats.width > 0, stats.buffer > 0 {
+        if session.phase == .playing, !session.recorded, stats.width > 0, stats.buffer > 0 {
             let seconds = stats.behind ?? stats.buffer, name = stats.behind == nil ? "缓冲" : "延迟"
             let far = stats.spare > 3
             let mark = HStack(spacing: 4) {

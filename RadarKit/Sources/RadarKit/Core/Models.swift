@@ -119,7 +119,10 @@ public struct StreamSource: Sendable, Hashable {
     public let sound: URL?
     /// Where a recording is being shown right now, in seconds.
     public let start: Double
-    public init(kind: Kind, url: URL, headers: [String: String] = [:], line: String, early: Bool = false, sound: URL? = nil, start: Double = 0) {
+    /// A recording in pieces, to be played instead of the file at `url`.
+    public let reel: Reel?
+    public init(kind: Kind, url: URL, headers: [String: String] = [:], line: String, early: Bool = false, sound: URL? = nil, start: Double = 0, reel: Reel? = nil) {
+        self.reel = reel
         self.start = start
         self.kind = kind
         self.url = url

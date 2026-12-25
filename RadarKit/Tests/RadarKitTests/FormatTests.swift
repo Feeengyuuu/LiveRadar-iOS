@@ -119,7 +119,7 @@ private let head: [UInt8] = [0x46, 0x4C, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]
             == "bar=514&foo=114&wts=1702204169&zab=1919810&w_rid=8f6f2b5b3d485fe1886cec6a0be8c5d4")
     }
 
-    @Test func douyu() throws {
+    @Test func douyu() async throws {
         // A recording that follows another brings its own decoder settings with its first picture.
         func bytes(_ hex: String) -> [UInt8] { stride(from: 0, to: hex.count, by: 2).map { UInt8(hex.dropFirst($0).prefix(2), radix: 16)! } }
         let opening = Samples.sets(.h264, bytes("01640028ffe1001b67640028acd9c05005ba6a02020280000003008000001e078c18cf01000568e9b9f2c0fdf8f800"))!
@@ -133,10 +133,29 @@ private let head: [UInt8] = [0x46, 0x4C, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]
         #expect(Samples.renewed(opening.sets, by: [0, 0, 9, 9, 7], .h264, length: 4) == opening.sets)
         // A room that shows its own videos is joined in the middle, except in the last seconds.
         let file = try JSON(data: Data(#"{"quality":64,"durl":[{"length":100000,"url":"https://a.example/v.mp4","backup_url":["https://b.example/v.mp4"]}]}"#.utf8))
-        let run = try Bilibili.recording(file, at: 40)
-        #expect(run.sources.map(\.kind) == [.file, .file] && run.sources[0].start == 40)
-        #expect(try Bilibili.recording(file, at: 98).sources[0].start == 0)
-        #expect(Bilibili.left(file, 98) == 2 && Bilibili.left(file, 40) == 60 && Bilibili.left(JSON(nil), 40) == nil)
+        let parts = try JSON(data: Data(#"{"timelength":100000,"dash":{"video":[{"id":32,"codecs":"hev1.1","width":852,"height":480,"baseUrl":"https://a.example/h","SegmentBase":{"Initialization":"0-9","indexRange":"10-99"}},{"id":32,"codecs":"avc1.64001F","width":852,"height":480,"bandwidth":5,"baseUrl":"https://a.example/p","backupUrl":["https://b.example/p"],"SegmentBase":{"Initialization":"0-9","indexRange":"10-99"}}],"audio":[{"codecs":"mp4a.40.2","bandwidth":2,"baseUrl":"https://a.example/s","SegmentBase":{"Initialization":"0-9","indexRange":"10-99"}}]}}"#.utf8))
+        func run(_ file: JSON, _ parts: JSON, at start: Double, prefer: String? = nil, weight: Int?) async throws -> Playback {
+            try await Bilibili.recording(.init(file: file, pieces: parts, start: start), prefer: prefer, maxRank: QualityRank.source) { _ in weight }
+        }
+        // A short one is played as the sharper file, with the pieces to fall back on.
+        let short = try await run(file, parts, at: 40, weight: 9000)
+        #expect(short.sources.map { $0.reel == nil } == [true, true, false] && short.sources[0].start == 40 && short.current?.name == "720P")
+        #expect(try await run(file, parts, at: 98, weight: 9000).sources[0].start == 0)
+        // A long one begins at once in pieces, and the file can still be picked. A file that is gone is not offered.
+        let long = try await run(file, parts, at: 40, weight: 9_000_000)
+        #expect(long.current?.name == "480P" && long.sources.allSatisfy { $0.reel != nil } && long.qualities.map(\.id) == ["64", "32"])
+        #expect(try await run(file, parts, at: 40, prefer: "64", weight: 9_000_000).sources[0].reel == nil)
+        #expect(try await run(file, parts, at: 40, weight: nil).qualities.map(\.id) == ["32"])
+        await #expect(throws: LiveError.offline) { try await run(file, JSON(nil), at: 40, weight: nil) }
+        #expect(Bilibili.left(.init(file: file, pieces: JSON(nil), start: 98)) == 2 && Bilibili.left(.init(file: JSON(nil), pieces: parts, start: 40)) == 60 && Bilibili.left(.init(file: JSON(nil), pieces: JSON(nil), start: 40)) == nil)
+        #expect(Bilibili.table([0, 0, 0, 32] + Array("ftypisom".utf8) + [0, 1, 0, 0] + Array("moov".utf8)) == 65536 && Bilibili.table([1, 2]) == 0)
+        // The index of a recording in pieces.
+        let index: [UInt8] = [0, 0, 0, 56] + Array("sidx".utf8) + [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 3, 232, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+            + [0, 0, 1, 0, 0, 0, 19, 136, 0x90, 0, 0, 0, 0, 0, 2, 0, 0, 0, 9, 196, 0x90, 0, 0, 0]
+        #expect(Reel.pieces(index, after: 99) == [.init(start: 100, size: 256, seconds: 5), .init(start: 356, size: 512, seconds: 2.5)])
+        for cut in 0..<index.count { #expect(Reel.pieces(Array(index.prefix(cut)), after: 99) == nil) }
+        let reel = try #require(long.sources[0].reel)
+        #expect(Reel.playlist(reel.picture, Reel.pieces(index, after: 99)!).contains("#EXT-X-BYTERANGE:512@356\nhttps://a.example/p\n#EXT-X-ENDLIST") && reel.master.contains("AUDIO=\"sound\""))
         // Emotes: general ones, a moving one, and Huya's names without an end.
         let douyu = EmoteBook.bundled["douyu"]!, huya = EmoteBook.bundled["huya"]!
         #expect(douyu.count > 300 && huya.count > 500)

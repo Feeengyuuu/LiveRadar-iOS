@@ -32,6 +32,9 @@ final class DanmakuCanvas: UIView {
         var speed: CGFloat
         /// Counts the animations, so that the end of a replaced one is not taken for the end of the flight.
         var turn = 0
+        /// Where it set out and when. Unlike what the screen says, this still holds once the view is gone.
+        var from: CGFloat = 0, since = 0.0
+        func place(_ now: Double) -> CGFloat { since > 0 ? from - speed * (now - since) : sprite.position.x }
         init(_ sprite: CALayer, _ message: ChatMessage, _ lane: Int, _ speed: CGFloat) { (self.sprite, self.message, self.lane, self.speed) = (sprite, message, lane, speed) }
     }
     private var flights: [ObjectIdentifier: Flight] = [:]
@@ -55,7 +58,8 @@ final class DanmakuCanvas: UIView {
         super.didMoveToWindow()
         ticker?.invalidate()
         ticker = nil
-        guard window != nil else { return clear() }
+        guard window != nil else { return leave() }
+        resume()
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
@@ -65,6 +69,54 @@ final class DanmakuCanvas: UIView {
         super.layoutSubviews()
         // Comments already flying finish their way, so opening the chat or turning the phone does not empty the picture.
         size = bounds.size
+        if window != nil, size.width > 0, let before { self.before = nil; take(before) }
+    }
+
+    /// The one that showed this room until now. What flies there flies on here.
+    var before: DanmakuCanvas? { didSet { if before === self { before = nil }; before?.before = nil; if before != nil { setNeedsLayout() } } }
+
+    /// Off the screen. Which of the two pages goes first is not known, so the comments wait here to be fetched.
+    private func leave() {
+        letGo()
+        for flight in flights.values { flight.turn += 1; flight.sprite.removeFromSuperlayer() }
+        waiting = []
+    }
+
+    /// Back on the screen, for instance from behind a page that covered everything.
+    private func resume() {
+        for flight in flights.values where flight.sprite.superlayer == nil {
+            let x = flight.place(now)
+            guard x > -flight.sprite.bounds.width / 2 else { flights[ObjectIdentifier(flight.sprite)] = nil; shown -= 1; continue }
+            layer.addSublayer(flight.sprite)
+            move(flight, from: x)
+        }
+    }
+
+    private func take(_ other: DanmakuCanvas) {
+        guard options.on, other.options.on else { return other.clear() }
+        other.letGo()
+        let coming = other.flights.values.map { ($0, $0.place(now)) }.filter { $0.1 > -$0.0.sprite.bounds.width / 2 }
+        other.flights = [:]
+        waiting = other.waiting + waiting
+        other.clear()
+        let height = ceil(options.size * 1.45), first: CGFloat = 4
+        for (flight, x) in coming {
+            let sprite = flight.sprite, half = sprite.bounds.width / 2, top = sprite.frame.minY - first, bottom = sprite.frame.maxY - first
+            let next = Flight(sprite, flight.message, max(0, Int(sprite.position.y / height)), flight.speed)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.addSublayer(sprite)
+            CATransaction.commit()
+            flights[ObjectIdentifier(sprite)] = next
+            move(next, from: x)
+            shown += 1
+            // The lines may be of another height here. Whichever it touches stay free of others until it is out of the way.
+            for lane in max(0, Int(top / height))...max(0, Int((bottom - 1) / height)) {
+                while lanes.count <= lane { lanes.append(Lane()) }
+                lanes[lane].freeAt = max(lanes[lane].freeAt, now + max(0, x + half + gap - size.width) / flight.speed)
+                lanes[lane].goneAt = max(lanes[lane].goneAt, now + max(0, x + half) / flight.speed)
+            }
+        }
     }
 
     func clear() {
@@ -95,6 +147,9 @@ final class DanmakuCanvas: UIView {
     private var gap: CGFloat { switch options.density { case .sparse: 90; case .normal: 36; case .dense: 14 } }
 
     private func tick() {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "flights") { print("flying", String(format: "%.1f", now), UInt(bitPattern: ObjectIdentifier(self).hashValue) % 9973, shown, "wide", Int(size.width)) }
+        #endif
         guard options.on, size.width > 0, away || UIApplication.shared.applicationState == .active else { return }
         guard !waiting.isEmpty else { return }
         // Lines keep their place when the controls appear; the covered ones are just skipped.
@@ -130,7 +185,7 @@ final class DanmakuCanvas: UIView {
     private func hurry(_ factor: Double) {
         guard factor > 0, factor.isFinite else { return }
         for flight in flights.values {
-            let at = (flight.sprite.presentation() ?? flight.sprite).position.x
+            let at = flight.place(now)
             flight.speed *= factor
             if held?.flight !== flight { move(flight, from: at) }
         }
@@ -143,6 +198,7 @@ final class DanmakuCanvas: UIView {
     private func move(_ flight: Flight, from: CGFloat) {
         let sprite = flight.sprite, move = CABasicAnimation(keyPath: "position.x")
         flight.turn += 1
+        (flight.from, flight.since) = (from, now)
         move.fromValue = from
         move.toValue = sprite.position.x
         move.duration = max(0.01, (from - sprite.position.x) / flight.speed)
@@ -177,6 +233,7 @@ final class DanmakuCanvas: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         sprite.position.x = here.midX
+        flight.since = 0
         sprite.removeAnimation(forKey: "fly")
         sprite.zPosition = 1
         sprite.addSublayer(ring)

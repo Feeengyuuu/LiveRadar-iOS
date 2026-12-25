@@ -294,6 +294,9 @@ struct RootView: View {
             // `-sleep 0.5` sets the sleep timer, in minutes.
             let minutes = UserDefaults.standard.double(forKey: "sleep")
             if minutes > 0 { stage.sleep(after: minutes) }
+            // `-less 12` closes the first of several after so many seconds.
+            let less = UserDefaults.standard.double(forKey: "less")
+            if less > 0 { Task { try? await Task.sleep(for: .seconds(less)); print("closing one of", stage.rooms.count); if let first = stage.rooms.first { stage.remove(first) } } }
             // `-together "platform|id,platform|id"` starts with several.
             if let text = UserDefaults.standard.string(forKey: "together") {
                 stage.together(text.split(separator: ",").compactMap { one in

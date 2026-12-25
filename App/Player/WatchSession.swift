@@ -85,6 +85,8 @@ import WebKit
     /// Rises with every picture change, so that views can follow without comparing layers.
     private(set) var surfaceID = 0
 
+    /// Where the comments fly now. The next page takes them over from it.
+    @ObservationIgnored var canvas: DanmakuCanvas?
     /// The danmaku canvas listens here.
     @ObservationIgnored var onDanmaku: ((ChatMessage) -> Void)?
     /// Stops the flying comment at a place of the window, and lets it go again.
@@ -139,6 +141,8 @@ import WebKit
         pip.onPlay = { [weak self] in $0 ? self?.resume() : self?.pause() }
     }
 
+    /// A recording is on, not a broadcast.
+    private(set) var recorded = false
     var room: RoomStatus? { RoomStore.shared.status[streamer.id] ?? info }
     /// Asked for only when the room is not one of the followed ones.
     private var info: RoomStatus?
@@ -387,6 +391,7 @@ import WebKit
         qualities = ready.qualities
         quality = ready.current
         sources = ready.sources
+        recorded = sources.first?.kind == .file
         // Later attempts begin on another line.
         play(attempts % sources.count)
     }
@@ -434,7 +439,8 @@ import WebKit
         #endif
         guard case .success(let found) = await Platforms.service(key.platform).statuses([key.id])[key.id] else { return false }
         if info != nil { info = found }
-        return found.state == .live
+        // Whoever watched a recording gets the next one. After a broadcast nobody asked for old videos.
+        return found.state == .live || found.state == .replay && recorded
     }
 
     private func networkChanged() {

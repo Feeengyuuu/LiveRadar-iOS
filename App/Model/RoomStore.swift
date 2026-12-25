@@ -126,7 +126,7 @@ import RadarKit
         // after a short wait and the rest at the end. Otherwise cards would keep moving away from the finger.
         await withTaskGroup(of: (Platform, [String: Result<RoomStatus, any Error>])?.self) { group in
             var waiting = [(Platform, [String: Result<RoomStatus, any Error>])](), left = groups.count
-            group.addTask { try? await Task.sleep(for: .seconds(2.5)); return nil }
+            group.addTask { try? await Task.sleep(for: .seconds(1)); return nil }
             for (platform, keys) in groups {
                 let ids = keys.map(\.id)
                 group.addTask { (platform, await Platforms.service(platform).statuses(ids)) }
@@ -144,7 +144,47 @@ import RadarKit
         }
         // With no answer at all, as before the phone allows network use, the next look asks again at once.
         if answered { refreshedAt = .now }
-        if let data = try? JSONEncoder().encode(status) { try? data.write(to: file("status.json"), options: .atomic) }
+        keep()
+        checkReruns()
+    }
+
+    private func keep() { if let data = try? JSONEncoder().encode(status) { try? data.write(to: file("status.json"), options: .atomic) } }
+
+    // MARK: recordings
+
+    /// Rooms on Bilibili that say they show recordings. Not all of them have one.
+    @ObservationIgnored private var claims: Set<String> = []
+    @ObservationIgnored private var verdicts: [String: (shows: Bool, until: Date)] = [:]
+    @ObservationIgnored private var checking = false
+
+    /// Who is live is shown first; only then, and with nobody waiting for it, is it asked which rooms really have a recording.
+    private func checkReruns() {
+        let due = streamers.filter { claims.contains($0.id) && (verdicts[$0.id]?.until ?? .distantPast) < .now }.compactMap(\.key)
+        guard !checking, !due.isEmpty else { return }
+        checking = true
+        Task(priority: .utility) {
+            let found = await Bilibili.shared.reruns(due.map(\.id))
+            checking = false
+            var next = status
+            for key in due {
+                guard let shows = found[key.id] else { continue }
+                let id = Streamer(key, name: "").id
+                verdicts[id] = (shows, .now + (shows ? 600 : 180))
+                if claims.contains(id) { next[id]?.state = shows ? .replay : .offline }
+            }
+            // All at once, so that the cards move once.
+            if next != status { status = next; keep() }
+        }
+    }
+
+    /// A room moves to the recordings when it is known to have one. Until then it stays where it was.
+    private func placed(_ room: RoomStatus, _ id: String) -> RoomStatus {
+        guard room.key.platform == .bilibili else { return room }
+        guard room.state == .replay else { claims.remove(id); verdicts[id] = nil; return room }
+        claims.insert(id)
+        var room = room
+        if !(verdicts[id]?.shows ?? (status[id]?.state == .replay)) { room.state = .offline }
+        return room
     }
 
     private func take(_ platform: Platform, _ answers: [String: Result<RoomStatus, any Error>]) {
@@ -153,7 +193,7 @@ import RadarKit
             let key = Streamer(RoomKey(platform, id), name: "").id
             switch answer {
             case .success(let room):
-                status[key] = room
+                status[key] = placed(room, key)
                 failed[key] = nil
                 missing.remove(key)
                 guard let index = streamers.firstIndex(where: { $0.id == key }) else { continue }

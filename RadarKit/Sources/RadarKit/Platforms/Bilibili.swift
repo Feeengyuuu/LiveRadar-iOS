@@ -81,13 +81,14 @@ public struct Bilibili: LivePlatform {
     }
 
     private func best(_ id: String, prefer: String?, maxRank: Int) async throws -> Playback {
-        let first = try await play(id, quality: prefer ?? "10000")
+        let first = try await play(id, quality: prefer ?? "10000", prefer: prefer, maxRank: maxRank)
+        if first.sources.first?.kind == .file { return first }
         let wanted = QualityRank.pick(first.qualities, prefer: prefer, maxRank: maxRank)
         if let wanted, wanted != first.current { return try await play(id, quality: wanted.id) }
         return first
     }
 
-    private func play(_ id: String, quality: String) async throws -> Playback {
+    private func play(_ id: String, quality: String, prefer: String? = nil, maxRank: Int = QualityRank.source) async throws -> Playback {
         let query = [("room_id", id), ("protocol", "0,1"), ("format", "0,1,2"), ("codec", "0,1"), ("qn", quality),
                      ("platform", "web"), ("ptype", "8"), ("dolby", "5"), ("panorama", "1")]
         let answer = try await HTTP.json("\(api)/xlive/web-room/v2/index/getRoomPlayInfo", query: query, headers: Accounts.headers(.bilibili, Self.headers))
@@ -96,47 +97,132 @@ public struct Bilibili: LivePlatform {
         let play = data["playurl_info"]["playurl"]
         guard play.exists else {
             guard data["live_status"].int == 2 else { throw LiveError.offline }
-            return try await rerun(data["room_id"].string)
+            return try await rerun(data["room_id"].string, prefer: prefer, maxRank: maxRank)
         }
         return try Self.playback(play)
     }
 
-    /// Between broadcasts a room can show its own videos in turn. They are ordinary files, joined where everyone else is.
-    private func rerun(_ real: String) async throws -> Playback {
+    /// Between broadcasts a room can show its own videos in turn, joined where everyone else is.
+    private func rerun(_ real: String, prefer: String?, maxRank: Int) async throws -> Playback {
         for round in 0... {
-            let (file, start) = try await turn(real)
+            let turn = try await turn(real)
             // Almost over: wait for the next one rather than show this one again.
-            guard round < 2, let left = Self.left(file, start), left < 5 else { return try Self.recording(file, at: start) }
+            guard round < 2, let left = Self.left(turn), left < 5 else { return try await Self.recording(turn, prefer: prefer, maxRank: maxRank, weight: Self.weight) }
             try await Task.sleep(for: .seconds(max(0, left) + 1))
         }
         throw LiveError.offline
     }
 
-    /// Seconds until a recording ends, where its length is known.
-    static func left(_ file: JSON, _ start: Double) -> Double? { file["durl"].list.first?["length"].double.flatMap { $0 > 0 ? $0 / 1000 - start : nil } }
+    /// The recording now showing and where it stands: as one file, and in pieces. Either can be missing.
+    struct Turn { let file: JSON, pieces: JSON, start: Double }
 
-    /// The recording now showing, and where it stands.
-    private func turn(_ real: String) async throws -> (JSON, Double) {
+    /// Seconds until a recording ends, where its length is known.
+    static func left(_ turn: Turn) -> Double? { length(turn).map { $0 - turn.start } }
+    private static func length(_ turn: Turn) -> Double? { [turn.file, turn.pieces].compactMap { $0["timelength"].double ?? $0["durl"][0]["length"].double }.first { $0 > 0 }.map { $0 / 1000 } }
+
+    private func turn(_ real: String) async throws -> Turn {
         let now = try await HTTP.json("\(api)/live/getRoundPlayVideo", query: [("room_id", real)], headers: Self.headers)["data"]
+        // Some rooms say that they show recordings and have none to show.
         guard now["cid"].int ?? 0 > 0 else { throw LiveError.offline }
-        let query = [("avid", now["aid"].string), ("cid", now["cid"].string), ("qn", "80"), ("fnval", "1"), ("platform", "html5"), ("high_quality", "1")]
-        let page = ["Referer": "https://www.bilibili.com/"]
-        let file = try await HTTP.json("https://api.bilibili.com/x/player/playurl", query: query, headers: Accounts.headers(.bilibili, page))
-        guard file["code"].int == 0 else { throw LiveError.refused(file["message"].string) }
-        return (file["data"], now["play_time"].double ?? 0)
+        func ask(_ more: [(String, String)]) async throws -> JSON {
+            try await HTTP.json("https://api.bilibili.com/x/player/playurl", query: [("avid", now["aid"].string), ("cid", now["cid"].string), ("qn", "80")] + more,
+                                headers: Accounts.headers(.bilibili, ["Referer": "https://www.bilibili.com/"]))
+        }
+        async let whole = ask([("fnval", "1"), ("platform", "html5"), ("high_quality", "1")])
+        let parts = try? await ask([("fnval", "16"), ("platform", "pc")])
+        let file: JSON
+        do { file = try await whole } catch { if parts?["data"]["dash"].exists == true { file = JSON(nil) } else { throw error } }
+        guard file["code"].int == 0 || parts?["code"].int == 0 else {
+            // The video was deleted or hidden since the room was set up.
+            if [-404, -403, 62002, 62004, 62012].contains(file["code"].int ?? 0) { throw LiveError.offline }
+            throw LiveError.refused(file["message"].string)
+        }
+        return Turn(file: file["data"], pieces: parts?["data"] ?? JSON(nil), start: now["play_time"].double ?? 0)
     }
 
-    static func recording(_ file: JSON, at start: Double) throws -> Playback {
-        guard let part = file["durl"].list.first else { throw LiveError.offline }
-        let addresses = [part["url"].url].compactMap(\.self) + part["backup_url"].list.compactMap(\.url)
-        guard !addresses.isEmpty else { throw LiveError.offline }
+    private static let recordingHeaders = ["Referer": "https://www.bilibili.com/", "User-Agent": UserAgent.desktop]
+
+    /// How many bytes of a file have to be there before it shows anything. Nil when the server does not have it.
+    private static func weight(_ url: URL) async -> Int? {
+        guard var request = try? HTTP.request(url.absoluteString, headers: recordingHeaders) else { return nil }
+        request.setValue("bytes=0-63", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 4
+        guard let (data, _) = try? await HTTP.send(request) else { return nil }
+        return table([UInt8](data))
+    }
+
+    /// The size of the table at the beginning of a file. None to speak of when something else stands there.
+    static func table(_ data: [UInt8]) -> Int {
+        guard data.count >= 8 else { return 0 }
+        for at in 4...(data.count - 4) where Array(data[at..<at + 4]) == Array("moov".utf8) { return data[at - 4..<at].reduce(0) { $0 << 8 | Int($1) } }
+        return 0
+    }
+
+    /// The whole file is sharper for visitors. The pieces begin at once however long the recording is, and are there even when a server lost the file.
+    static func recording(_ turn: Turn, prefer: String?, maxRank: Int, weight: (URL) async -> Int?) async throws -> Playback {
         // The last seconds would be over before they were shown.
-        let length = (part["length"].double ?? 0) / 1000, from = length > 0 && start > length - 5 ? 0 : start
-        let code = file["quality"].int ?? 0
-        let quality = Quality(id: String(code), name: code >= 80 ? "1080P" : code >= 64 ? "720P" : "360P", rank: rank(code))
-        return Playback(qualities: [quality], current: quality, sources: addresses.enumerated().map { index, url in
-            StreamSource(kind: .file, url: url, headers: ["Referer": "https://www.bilibili.com/", "User-Agent": UserAgent.desktop], line: "回放 \(index + 1)", start: from)
-        })
+        let from = left(turn).map { $0 < 5 ? 0 : turn.start } ?? turn.start
+        func quality(_ code: Int, slow: Bool = false) -> Quality {
+            let name = code >= 112 ? "1080P 高码率" : code >= 80 ? "1080P" : code >= 64 ? "720P" : code >= 32 ? "480P" : "360P"
+            return Quality(id: String(code), name: slow ? name + "（打开较慢）" : name, rank: code >= 80 ? QualityRank.fullHD : code >= 64 ? QualityRank.hd : code >= 32 ? QualityRank.sd : QualityRank.low)
+        }
+        var choices = [(quality: Quality, sources: [StreamSource], slow: Bool)]()
+
+        let part = turn.file["durl"][0]
+        var addresses = [(url: URL, weight: Int)]()
+        for url in ([part["url"].url].compactMap(\.self) + part["backup_url"].list.compactMap(\.url)).prefix(3) { if let heavy = await weight(url) { addresses.append((url, heavy)) } }
+        if let code = turn.file["quality"].int, let first = addresses.first {
+            let slow = first.weight > 1_000_000
+            choices.append((quality(code, slow: slow), addresses.enumerated().map { index, one in
+                StreamSource(kind: .file, url: one.url, headers: recordingHeaders, line: "回放 \(index + 1)", start: from)
+            }, slow))
+        }
+
+        let dash = turn.pieces["dash"], sounds = dash["audio"].list.sorted { ($0["bandwidth"].int ?? 0) > ($1["bandwidth"].int ?? 0) }
+        func places(_ track: JSON) -> [URL] { [track["baseUrl"].url].compactMap(\.self) + track["backupUrl"].list.compactMap(\.url) }
+        func track(_ track: JSON, _ url: URL?) -> Reel.Track? {
+            Reel.Track(url: url, codecs: track["codecs"].string, bandwidth: track["bandwidth"].int ?? 0, head: track["SegmentBase"]["Initialization"].string, index: track["SegmentBase"]["indexRange"].string)
+        }
+        for picture in dash["video"].list where picture["codecs"].string.hasPrefix("avc") {
+            guard let code = picture["id"].int, !choices.contains(where: { $0.quality.id == String(code) && !$0.slow }) else { continue }
+            let sound = sounds.first, heard = sound.map(places) ?? []
+            let sources = places(picture).prefix(3).enumerated().compactMap { index, url -> StreamSource? in
+                guard let shown = track(picture, url) else { return nil }
+                let reel = Reel(picture: shown, sound: sound.flatMap { track($0, heard.indices.contains(index) ? heard[index] : heard.first) }, width: picture["width"].int ?? 0, height: picture["height"].int ?? 0)
+                return StreamSource(kind: .file, url: url, headers: recordingHeaders, line: "分段回放 \(index + 1)", start: from, reel: reel)
+            }
+            guard !sources.isEmpty else { continue }
+            // The same sharpness without the wait.
+            choices.removeAll { $0.quality.id == String(code) }
+            choices.append((quality(code), sources, false))
+        }
+        choices.sort { $0.quality.rank > $1.quality.rank }
+        let easy = choices.filter { !$0.slow }
+        guard let best = choices.first(where: { $0.quality.id == prefer }) ?? easy.first(where: { $0.quality.rank <= maxRank }) ?? easy.last ?? choices.first else { throw LiveError.offline }
+        // The others stand in when this one cannot be had.
+        let rest = easy.filter { $0.quality.id != best.quality.id }.flatMap { $0.sources.prefix(1) }
+        return Playback(qualities: choices.map(\.quality), current: best.quality, sources: best.sources + rest)
+    }
+
+    /// Which of these rooms, all of which claim to show recordings, really have one to show. Takes several requests for each, so nothing should wait for it.
+    /// A room that could not be asked is left out.
+    public func reruns(_ ids: [String]) async -> [String: Bool] {
+        await withTaskGroup(of: (String, Bool?).self) { group in
+            var waiting = ids.makeIterator(), out = [String: Bool]()
+            func next() {
+                guard let id = waiting.next() else { return }
+                group.addTask {
+                    do {
+                        let room = try await HTTP.json("\(api)/room/v1/Room/room_init", query: [("id", id)], headers: Self.headers)["data"]["room_id"].string
+                        _ = try await turn(room.isEmpty ? id : room)
+                        return (id, true)
+                    } catch { return (id, error as? LiveError == .offline ? false : nil) }
+                }
+            }
+            for _ in 0..<3 { next() }
+            for await (id, shows) in group { out[id] = shows; next() }
+            return out
+        }
     }
 
     static func playback(_ play: JSON) throws -> Playback {
