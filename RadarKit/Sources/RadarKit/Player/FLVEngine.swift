@@ -87,6 +87,8 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
     private var lastData = 0.0, rate: Float = 0
     /// Where the clock was when it last went on, and when that was.
     private var moved = (to: 0.0, at: 0.0)
+    /// Until then the rest of what a hold-up kept back may still arrive.
+    private var settling = 0.0
     private var stats = EngineStats(), windowStart = 0.0, windowBytes = 0, windowFrames = 0
     private var ear: (@Sendable (SoundPacket) -> Void)?
     private var origin = 0.0, burst = 0.0, lastReady = 0.0
@@ -389,7 +391,11 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             if left < 0.04 {
                 hold()
                 chase.dry(now)
+                burst = 0
+                lastReady = ready
                 set(.stalled)
+            } else if now < settling, left > target + 1 {
+                jump(to: ready - target)
             } else {
                 switch chase.step(now, held: left) {
                 case .play(let rate): speed(Float(rate))
@@ -400,23 +406,27 @@ public final class FLVEngine: NSObject, @unchecked Sendable {
             stats.spare = max(0, chase.spare)
             stats.rate = Double(rate)
         } else if state == .loading || state == .stalled { begin(current) }
-        if now - lastData > 10 { finish("超过 10 秒没有收到画面") }
+        // Once nothing is left to show, a new connection is there sooner than a dead one comes back.
+        let patience = state == .stalled ? max(7, grain * 2 + 1) : 10
+        if now - lastData > patience { finish("超过 \(Int(patience)) 秒没有收到画面") }
         report()
     }
 
     private func begin(_ current: Double) {
         let start = firstVideo ?? (videoFormat == nil && audioEnd > 0 ? origin : nil)
         guard let start, ready > 0 else { return }
-        let from = state == .stalled ? current : start
+        let again = state == .stalled, from = again ? current : start, grown = ready - lastReady
+        lastReady = ready
         guard ready - from >= target else { return }
-        // Servers open with a burst of history. Wait for its end, briefly, to start close to live.
-        if state == .loading {
-            if burst == 0 { burst = now }
-            let growing = ready - lastReady > 0.45
-            lastReady = ready
-            if growing, now - burst < 1.2 { return }
-        }
+        // Servers open with a burst of history, and after a hold-up what was missed comes all at once. Wait for its end, briefly, to start close to live.
+        if burst == 0 { burst = now }
+        if grown > (again ? 0.3 : 0.45), now - burst < 1.2 { return }
         let time = max(from, ready - target)
+        settling = again ? now + 2 : 0
+        if again, time > current + 0.05 {
+            jump(to: time)
+            return set(.playing)
+        }
         if !sending || time > current + 0.05 { show(from: time) }
         self.start(at: time)
         set(.playing)

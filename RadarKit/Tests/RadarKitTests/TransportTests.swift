@@ -138,6 +138,9 @@ import Testing
         #expect(PieceFeed.pick(list(10...20), early: 2, after: 18)?.number == 19)
         #expect(PieceFeed.pick(list(10...20), early: 2, after: 20) == nil)
         #expect(PieceFeed.pick(list(10...20), early: 2, after: 11)?.number == 18)
+        // One or two behind is made up for, more is left out.
+        #expect(PieceFeed.pick(list(10...20), early: 2, after: 15)?.number == 16)
+        #expect(PieceFeed.pick(list(10...20), early: 2, after: 14)?.number == 18)
         #expect(PieceFeed.pick(list(1...5), early: 2, after: 900)?.number == 3)
         #expect(PieceFeed.pick(list(4...4), early: 2, after: nil)?.number == 4)
     }

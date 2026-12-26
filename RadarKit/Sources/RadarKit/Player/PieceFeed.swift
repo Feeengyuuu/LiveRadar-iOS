@@ -128,7 +128,9 @@ enum PieceFeed {
         // The platform started counting anew.
         guard let last, newest.number > last - 20 else { return whole }
         guard let next = pieces.first(where: { $0.number > last }) else { return nil }
-        return whole.date - next.date > 10 ? whole : next
+        // Fetching what was missed would only hold up what is live. Longer pieces are further apart to begin with.
+        let length = pieces.dropLast().last.map { newest.date - $0.date } ?? 2
+        return whole.date - next.date > min(10, max(4, length * 2.5)) ? whole : next
     }
 
     private static func download(_ url: URL, _ headers: [String: String], _ session: URLSession) -> AsyncThrowingStream<Data, any Error> {

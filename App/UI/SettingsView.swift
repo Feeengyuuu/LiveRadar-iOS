@@ -22,7 +22,7 @@ struct SettingsView: View {
                 Picker(selection: $preferences.options.cellularQuality) { ForEach(QualityLimit.allCases) { Text($0.name).tag($0) } } label: { tile("蜂窝网络画质上限", .cellular, .green) }
                 Picker(selection: $preferences.options.latency) { ForEach(Latency.allCases) { Text($0.rawValue).tag($0) } } label: { tile("延迟", .buffer, .orange) }
                 Picker(selection: $preferences.options.scale) { ForEach(VideoScale.allCases) { Text($0.rawValue).tag($0) } } label: { tile("画面比例", .scale, .gray) }
-            } header: { Text("画质和播放") } footer: { Text("每一档都会自动追直播：网络稳时悄悄加速，落后很多才跳一次；卡顿后先多留一点缓冲，稳定了再收回来。改动从下次进直播间起生效。") }
+            } header: { Text("画质和播放") } footer: { Text("每一档都会自动追直播：网络稳时悄悄加速，落后很多才跳一次；卡顿后直接回到最新画面，只有接连卡顿才先多留一点缓冲，稳定了再收回来。改动从下次进直播间起生效。") }
             Section {
                 Toggle(isOn: $preferences.options.miniPlayer) { tile("退出直播间后小窗播放", .mini, .indigo) }
                 Toggle(isOn: $preferences.options.autoPiP) { tile("回到桌面时自动画中画", .pip, .indigo) }

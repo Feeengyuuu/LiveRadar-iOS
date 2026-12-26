@@ -72,9 +72,23 @@ import Testing
         line.run(300) { $0.truncatingRemainder(dividingBy: 10) > 1.6 }
         let early = line.dry
         line.run(300) { $0.truncatingRemainder(dividingBy: 10) > 1.6 }
-        #expect(early <= 2 && line.dry == early, "dry \(early), then \(line.dry)")
+        #expect(early <= 3 && line.dry == early, "dry \(early), then \(line.dry)")
         line.run(900)
         #expect(line.held < 1.6, "still holds \(line.held)")
+    }
+    @Test func oneHoldUpAddsNoDelayButSeveralDo() {
+        var line = Line(usual, piece: 0.2, held: 1)
+        line.run(30)
+        let before = line.chase.keep
+        line.run(4) { _ in false }
+        #expect(line.dry == 1 && line.chase.keep == before)
+        // What was missed came in one go and is left out, not played late.
+        line.run(12)
+        #expect(line.held < 2.2, "still holds \(line.held)")
+        line.run(4) { _ in false }
+        #expect(line.dry == 2 && line.chase.keep > before + 0.5)
+        line.run(300)
+        #expect(line.chase.keep == before)
     }
     @Test func captionsGetTimeWithinLimits() {
         var line = Line(usual, piece: 0.2, held: 1)

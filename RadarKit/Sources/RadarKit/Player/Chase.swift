@@ -4,7 +4,8 @@ import Foundation
 ///
 /// What is in hand rises and falls as pieces arrive. Only what was left at the lowest point is really spare, whatever the platform and the length
 /// of its pieces, so that is what gets used up: by playing a little faster, or, when there is a lot of it, by skipping once. A line that runs dry
-/// is given more room, which it has to earn back. Playing a little slower makes room without a hold-up.
+/// once goes on from live as before. One that does so again soon is given more room, which it has to earn back. Playing a little slower makes room
+/// without a hold-up.
 public struct Chase: Sendable {
     public enum Move: Equatable, Sendable {
         case play(Double)
@@ -26,7 +27,7 @@ public struct Chase: Sendable {
     private var last: Double?, since = 0.0, skipped = -Double.infinity
     /// Until then a skip hardly disturbs, because the viewer has just arrived or was held up anyway.
     private var loose = (until: 0.0, from: 1.5)
-    private var eased = 0.0, wait = 40.0, gave = false
+    private var eased = 0.0, wait = 40.0, gave = false, dried = -Double.infinity
     private var lead = 0.0
 
     /// Seconds added after the line ran dry.
@@ -77,12 +78,14 @@ public struct Chase: Sendable {
     public mutating func dry(_ now: Double) {
         // Being moved also interrupts it for a moment.
         guard now - skipped > 3 else { return }
-        // Room was given back too early, so the next try takes longer.
+        // A single hold-up says little about the line. More room is for one that wavers, or that got its room back too early.
+        if gave || now - dried < 60 { cushion = max(cushion, min(3, cushion + 0.7)) }
+        // Then the next try takes longer.
         if gave { wait = min(600, wait * 2); gave = false }
-        cushion = min(4, cushion + 0.7)
+        dried = now
         eased = now
         start(now)
-        loose = (now + 12, 4)
+        loose = (now + 12, 1.5)
     }
 
     /// How late the words of the captions come, in seconds. Nil when there are none to wait for.
