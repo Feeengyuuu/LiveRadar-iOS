@@ -1527,6 +1527,26 @@ final class WatchTests: XCTestCase {
         lay(.portrait)
     }
 
+    /// How solid gifts over the picture are is chosen beside a made-up one.
+    func testGiftOpacity() {
+        launch("-tab", "2")
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '弹幕设置'")).firstMatch, slider = app.sliders["卡片和礼物的不透明度"].firstMatch
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 20))
+        for _ in 0..<5 where !(row.exists && row.isHittable) { app.swipeUp(velocity: 700) }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["弹幕设置"].waitForExistence(timeout: 5))
+        for _ in 0..<8 where !(slider.exists && slider.isHittable) { app.swipeUp(velocity: 500) }
+        XCTAssertTrue(slider.isHittable)
+        keep("default")
+        slider.adjust(toNormalizedSliderPosition: 1)
+        keep("solid")
+        let solid = slider.value as? String
+        slider.adjust(toNormalizedSliderPosition: 0)
+        keep("faint")
+        XCTAssertNotEqual(slider.value as? String, solid)
+        slider.adjust(toNormalizedSliderPosition: 0.5)
+    }
+
     /// Touching a flying comment stops it and offers what can be done with it; so does a long press in the chat.
     func testDanmakuMenu() {
         launch("-open", room, "-hold", "YES", "-sample", "Hello from the radar|How is everyone doing tonight|What a play that was")

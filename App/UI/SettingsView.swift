@@ -123,10 +123,14 @@ struct DanmakuSettingsView: View {
             .disabled(!Interpreter.available)
             Section {
                 Picker("聊天栏里的礼物", selection: $preferences.options.gifts) { ForEach(GiftShow.allCases) { Text($0.rawValue).tag($0) } }
-                Toggle("全屏时在画面上显示卡片", isOn: $preferences.options.cards)
+                Toggle("全屏时在画面上显示卡片和礼物", isOn: $preferences.options.cards)
+                if preferences.options.cards {
+                    GiftPreview(opacity: preferences.options.cardOpacity)
+                    slider("卡片和礼物的不透明度", $preferences.options.cardOpacity, 0.2...1, "\(Int((preferences.options.cardOpacity * 100).rounded()))%")
+                }
                 Toggle("醒目留言也作为弹幕飞过", isOn: $preferences.options.danmaku.highlights)
                 Toggle("礼物也作为弹幕飞过", isOn: $preferences.options.danmaku.gifts)
-            } header: { Text("醒目留言和礼物") } footer: { Text("卡片显示在画面左侧，十几秒后收成小圆牌，点一下可以再展开。显示卡片时，醒目留言不再重复飞过。") }
+            } header: { Text("醒目留言和礼物") } footer: { Text("卡片显示在画面左侧，十几秒后收成小圆牌，点一下可以再展开，展开的卡片不透明。不透明度调低后，礼物的底色变淡，名字和数量仍然看得清。显示卡片时，醒目留言不再重复飞过。") }
             Section {
                 HStack {
                     TextField(regex ? "正则表达式" : "关键词", text: $word).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(add)
@@ -171,5 +175,30 @@ struct DanmakuSettingsView: View {
             if !preferences.options.danmaku.patterns.contains(text) { preferences.options.danmaku.patterns.append(text) }
         } else if !preferences.options.danmaku.words.contains(text) { preferences.options.danmaku.words.append(text) }
         word = ""
+    }
+}
+
+/// A made-up gift over a made-up picture, bright on one side and dark on the other.
+private struct GiftPreview: View {
+    let opacity: Double
+    private static let message: ChatMessage = {
+        var gift = Tribute(.gift, name: "小花花")
+        (gift.count, gift.yuan) = (6, 6)
+        return ChatMessage(kind: .gift, user: "海盐汽水", parts: [], tribute: gift)
+    }()
+
+    var body: some View {
+        GiftLine(message: Self.message, platform: .bilibili, opacity: opacity)
+            .frame(maxWidth: .infinity, minHeight: 84)
+            .background {
+                ZStack(alignment: .bottom) {
+                    LinearGradient(colors: [.cyan, .orange, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    HStack(alignment: .bottom, spacing: 5) {
+                        ForEach(0..<24, id: \.self) { Rectangle().fill($0.isMultiple(of: 3) ? .white.opacity(0.7) : .black.opacity(0.45)).frame(height: 22 + CGFloat($0 * 37 % 48)) }
+                    }
+                }
+            }
+            .clipShape(.rect(cornerRadius: 10))
+            .accessibilityElement(children: .ignore).accessibilityLabel("礼物预览")
     }
 }

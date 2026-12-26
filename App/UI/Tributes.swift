@@ -441,6 +441,7 @@ struct TributeDock: View {
 
     var body: some View {
         let platform = session.key.platform, items = session.pinned.filter { !gone.contains($0.id) }.suffix(4).reversed()
+        let opacity = Preferences.shared.options.cardOpacity
         VStack(alignment: .leading, spacing: 6) {
             if !items.isEmpty {
                 Countdown { now in
@@ -451,11 +452,13 @@ struct TributeDock: View {
                             TributeCard(message: item.message, platform: platform, left: item.left(now), lines: open == item.id ? 8 : 3) { gone.insert(item.id) }
                                 .frame(width: 262).onTapGesture { open = open == item.id ? nil : item.id }
                                 .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                                // One that was opened is being read.
+                                .compositingGroup().opacity(open == item.id ? 1 : opacity)
                                 .transition(.move(edge: .leading).combined(with: .opacity))
                         }
                         HStack(spacing: 6) {
                             ForEach(items.filter { !fresh.contains($0.id) && open != $0.id }) { item in
-                                Token(item: item, platform: platform, left: item.left(now), chosen: false) { open = item.id }.transition(.scale(scale: 0.6).combined(with: .opacity))
+                                Token(item: item, platform: platform, left: item.left(now), chosen: false) { open = item.id }.compositingGroup().opacity(opacity).transition(.scale(scale: 0.6).combined(with: .opacity))
                             }
                         }
                     }
@@ -469,42 +472,61 @@ struct TributeDock: View {
     }
 }
 
-/// Gifts as they are given, two at a time, counting up while someone goes on.
+/// Gifts as they are given, two at a time, counting up while someone goes on. Touches go to the picture behind them.
 struct GiftTray: View {
-    private let gold = Color(uiColor: UIColor(rgb: 0xFFE27A))
-    @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var still
     let session: WatchSession
 
     var body: some View {
-        let platform = session.key.platform
         VStack(alignment: .leading, spacing: 6) {
             ForEach(session.tray) { message in
-                if let gift = message.tribute {
-                    let style = TributeStyle(message, platform), large = (gift.yuan ?? 0) >= 100
-                    let color = platform == .huya ? style.mark : style.edge == nil ? style.head : theme.color(platform)
-                    HStack(spacing: 8) {
-                        Face(url: gift.avatar, name: message.user, size: 34)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(message.user.spaced).font(theme.small.weight(.bold)).lineLimit(1)
-                            Text("送出 \(gift.name)".spaced).font(theme.tiny).foregroundStyle(gold).lineLimit(1)
-                        }
-                        .frame(maxWidth: 120, alignment: .leading)
-                        // Larger than its bar, as if it stood in front of it.
-                        GiftPicture(url: gift.picture, motion: large ? gift.motion : nil, sign: style.sign, size: large ? 62 : 50, ink: .white, ribbon: color)
-                            .shadow(color: .black.opacity(0.35), radius: 3, y: 2).frame(width: large ? 58 : 46, height: 34)
-                        Text("×\(gift.count)").font(.system(size: 22, weight: .black, design: .rounded).italic()).monospacedDigit().contentTransition(.numericText(value: Double(gift.count)))
-                            .foregroundStyle(gold).shadow(color: .black.opacity(0.7), radius: 1.5, y: 1).fixedSize()
-                            .phaseAnimator([1, 1.35, 1], trigger: still ? 0 : gift.count) { text, size in text.scaleEffect(size, anchor: .leading) } animation: { _ in .spring(duration: 0.18, bounce: 0.4) }
-                    }
-                    .foregroundStyle(.white).padding(.leading, 4).padding(.trailing, 16).padding(.vertical, 4)
-                    .background(LinearGradient(colors: large ? [style.body[0].opacity(0.95), style.body[style.body.count - 1].opacity(0.55)] : [color.opacity(0.92), .black.opacity(0.35)], startPoint: .leading, endPoint: .trailing), in: .rect(cornerRadius: platform == .kick || platform == .twitch ? style.radius : 22))
-                    .padding(.vertical, large ? 6 : 2)
+                GiftLine(message: message, platform: session.key.platform, opacity: Preferences.shared.options.cardOpacity)
                     .transition(.move(edge: .leading).combined(with: .opacity))
-                    .accessibilityElement(children: .ignore).accessibilityLabel("\(message.user) 送出 \(gift.count) 个\(gift.name)")
-                }
             }
         }
+        .allowsHitTesting(false)
         .animation(still ? nil : .spring(duration: 0.4, bounce: 0.2), value: session.tray)
+    }
+}
+
+/// One gift over the picture.
+struct GiftLine: View {
+    private let gold = Color(uiColor: UIColor(rgb: 0xFFE27A))
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var still
+    let message: ChatMessage
+    let platform: Platform
+    /// That of the bar. Who gave what fades less, so that it can still be read.
+    var opacity = 1.0
+
+    var body: some View {
+        if let gift = message.tribute {
+            let style = TributeStyle(message, platform), large = (gift.yuan ?? 0) >= 100
+            let color = platform == .huya ? style.mark : style.edge == nil ? style.head : theme.color(platform)
+            HStack(spacing: 8) {
+                Face(url: gift.avatar, name: message.user, size: 34)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(message.user.spaced).font(theme.small.weight(.bold)).lineLimit(1)
+                    Text("送出 \(gift.name)".spaced).font(theme.tiny).foregroundStyle(gold).lineLimit(1)
+                }
+                .shadow(color: .black.opacity(0.7), radius: 1.5, y: 1)
+                .frame(maxWidth: 120, alignment: .leading)
+                // Larger than its bar, as if it stood in front of it.
+                GiftPicture(url: gift.picture, motion: large ? gift.motion : nil, sign: style.sign, size: large ? 62 : 50, ink: .white, ribbon: color)
+                    .shadow(color: .black.opacity(0.35), radius: 3, y: 2).frame(width: large ? 58 : 46, height: 34)
+                Text("×\(gift.count)").font(.system(size: 22, weight: .black, design: .rounded).italic()).monospacedDigit().contentTransition(.numericText(value: Double(gift.count)))
+                    .foregroundStyle(gold).shadow(color: .black.opacity(0.7), radius: 1.5, y: 1).fixedSize()
+                    .phaseAnimator([1, 1.35, 1], trigger: still ? 0 : gift.count) { text, size in text.scaleEffect(size, anchor: .leading) } animation: { _ in .spring(duration: 0.18, bounce: 0.4) }
+            }
+            .compositingGroup().opacity(0.7 + opacity * 0.3)
+            .foregroundStyle(.white).padding(.leading, 4).padding(.trailing, 16).padding(.vertical, 4)
+            .background {
+                RoundedRectangle(cornerRadius: platform == .kick || platform == .twitch ? style.radius : 22)
+                    .fill(LinearGradient(colors: large ? [style.body[0].opacity(0.95), style.body[style.body.count - 1].opacity(0.55)] : [color.opacity(0.92), .black.opacity(0.35)], startPoint: .leading, endPoint: .trailing))
+                    .opacity(opacity)
+            }
+            .padding(.vertical, large ? 6 : 2)
+            .accessibilityElement(children: .ignore).accessibilityLabel("\(message.user) 送出 \(gift.count) 个\(gift.name)")
+        }
     }
 }

@@ -90,6 +90,8 @@ struct AppOptions: Codable, Equatable {
     var mosaic = MosaicStyle.main
     /// Paid words and gifts as cards on a picture that fills the screen.
     var cards = true
+    /// How solid those are, so that the picture shows through.
+    var cardOpacity = 0.6
     var gifts = GiftShow.worth
     var showReplays = true
     var appearance = Appearance.system
